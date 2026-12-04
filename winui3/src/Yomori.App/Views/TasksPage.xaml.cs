@@ -367,10 +367,20 @@ public sealed partial class TasksPage : Page
     /// </summary>
     private void OnScopeEnabledToggled(object sender, RoutedEventArgs e)
     {
-        if (!_isPageLoaded || sender is not ToggleSwitch toggle || toggle.DataContext is not ChannelScope scope)
+        if (!_isPageLoaded
+            || sender is not ToggleSwitch toggle
+            || Controls.SafeToggle.GetIsSyncing(toggle)
+            || Controls.SafeToggle.ResolveModel<ChannelScope>(toggle) is not { } scope)
         {
             return;
         }
+
+        if (scope.Enabled == toggle.IsOn)
+        {
+            return;
+        }
+
+        Controls.SafeToggle.SyncFromControl(toggle);
 
         // 连拨（快速来回拨）合并成一次：同一行只保留最后一次的值，避免排队执行一串过时的写回，
         // 也避免每拨一下都写一次 config.json。
@@ -677,7 +687,8 @@ public sealed partial class TasksPage : Page
         if (!_isPageLoaded
             || _syncingSubtaskToggle
             || sender is not ToggleSwitch toggle
-            || toggle.DataContext is not SubtaskConfig step)
+            || Controls.SafeToggle.GetIsSyncing(toggle)
+            || Controls.SafeToggle.ResolveModel<SubtaskConfig>(toggle) is not { } step)
         {
             return;
         }
@@ -699,11 +710,12 @@ public sealed partial class TasksPage : Page
         draft[index].Enabled = toggle.IsOn;
         if (VM.TrySaveSubtasks(parent, draft))
         {
+            Controls.SafeToggle.SyncFromControl(toggle);
             return;
         }
 
         _syncingSubtaskToggle = true;
-        toggle.IsOn = parent.Subtasks[index].Enabled;
+        Controls.SafeToggle.SetSilently(toggle, parent.Subtasks[index].Enabled);
         _syncingSubtaskToggle = false;
         ShowToggleNotice("子任务开关未能保存，已恢复原状态。", "知道了", null);
     }
@@ -936,7 +948,8 @@ public sealed partial class TasksPage : Page
         if (!_isPageLoaded
             || _syncingTaskToggle
             || sender is not ToggleSwitch toggle
-            || toggle.DataContext is not TaskConfig task)
+            || Controls.SafeToggle.GetIsSyncing(toggle)
+            || Controls.SafeToggle.ResolveModel<TaskConfig>(toggle) is not { } task)
         {
             return;
         }
@@ -949,12 +962,13 @@ public sealed partial class TasksPage : Page
         if (VM.IsRunning)
         {
             _syncingTaskToggle = true;
-            toggle.IsOn = task.Enabled;
+            Controls.SafeToggle.SetSilently(toggle, task.Enabled);
             _syncingTaskToggle = false;
             ShowToggleNotice("执行中不能修改任务开关；请先停止执行。", "查看日志", () => VM.Navigate("logs"));
             return;
         }
 
+        Controls.SafeToggle.SyncFromControl(toggle);
         _pendingTaskToggles[task] = toggle.IsOn;
         if (_taskToggleFlushQueued)
         {
@@ -3935,7 +3949,54 @@ public sealed partial class TasksPage : Page
                     return "FAIL: task could not be toggled back on";
                 }
 
+                // 强制生成真实 ListView 行容器后，对「已关闭任务 task2」执行上移、下移与拖拽重排（MoveTaskInScopeTo）：
+                // 复现并验证容器复用（ProcessBindings 先于 DataContext 更新）绝不会把已关闭任务误改成 Enabled=true！
+                page1.UpdateLayout();
+                vm.SelectedTask = task2;
+                page1.SyncForm();
+                vm.MoveSelectedTaskInScope(-1);
+                page1.UpdateLayout();
+                vm.MoveSelectedTaskInScope(1);
+                page1.UpdateLayout();
+                vm.MoveTaskInScopeTo(task2, 0);
+                page1.UpdateLayout();
+                vm.MoveTaskInScopeTo(task2, Math.Max(0, vm.ScopeTasks.Count - 2));
+                page1.UpdateLayout();
+                page1.FlushTaskToggles();
+                if (task2.Enabled)
+                {
+                    return "FAIL: disabled task2 turned ON after moving in scope";
+                }
+
+                // 切回主验证项并重新写入未失焦的 LostFocus 文本框，覆盖跨页前未失焦自动提交
+                vm.SelectedTask = task;
+                page1.SyncForm();
+                page1.AdvancedRoot.IsExpanded = true;
+                page1.AdvancedSection.IsExpanded = true;
+                page1.UpdateLayout();
+                page1.WindowKeywordsBox.Focus(FocusState.Programmatic);
+                page1.WindowKeywordsBox.Text = "崩坏：星穹铁道; 绝区零";
+
                 var expectedScopeId = vm.SelectedScope?.Id ?? string.Empty;
+                return "STAGE1A_OK|" + expectedScopeId;
+            });
+        }).Unwrap().ContinueWith(async prevTask =>
+        {
+            var stage1a = await prevTask;
+            if (!stage1a.StartsWith("STAGE1A_OK|", StringComparison.Ordinal))
+            {
+                return stage1a;
+            }
+            var expectedScopeId = stage1a["STAGE1A_OK|".Length..];
+            // 等一拍真实 UI 布局与异步 ContainerContentChanging 走完，确认队列里没有任何延迟串写
+            await DelayOnUiAsync(180);
+            return await RunOnUiThreadAsync(() =>
+            {
+                var movedDisabled = vm.Tasks.FirstOrDefault(t => t.Name == "绝区零连拨验证项");
+                if (movedDisabled is null || movedDisabled.Enabled)
+                {
+                    return $"FAIL: disabled task2 turned ON after async layout tick (exists={movedDisabled is not null}, enabled={movedDisabled?.Enabled})";
+                }
 
                 // 不按回车、不失焦，立即跨页导航：tasks -> settings -> channel-mgmt -> tasks
                 vm.Navigate("settings");
@@ -3986,9 +4047,14 @@ public sealed partial class TasksPage : Page
 
                 var diskCfg = new ConfigManager(Path.Combine(AppPaths.BaseDir, AppPaths.ConfigFileName)).Load();
                 var diskTask = diskCfg.Tasks.FirstOrDefault(t => t.Name == "星铁日常验证项");
-                if (diskTask is null)
+                var diskDisabledTask = diskCfg.Tasks.FirstOrDefault(t => t.Name == "绝区零连拨验证项");
+                if (diskTask is null || diskDisabledTask is null)
                 {
-                    return "FAIL: disk config.json missing edited task Name='星铁日常验证项'";
+                    return $"FAIL: disk config.json missing edited tasks (main={diskTask is not null}, disabled={diskDisabledTask is not null})";
+                }
+                if (diskDisabledTask.Enabled)
+                {
+                    return "FAIL: disk config.json shows moved disabled task turned ON";
                 }
                 if (diskTask.Args != "--verify-persist"
                     || diskTask.TimeoutMinutes != 47

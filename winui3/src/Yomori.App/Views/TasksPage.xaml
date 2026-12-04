@@ -114,7 +114,8 @@
 
                                     <ToggleSwitch Grid.Column="1"
                                                   Visibility="{x:Bind helpers:XamlHelpers.ToVisibility(CanToggle), Mode=OneWay}"
-                                                  IsOn="{x:Bind Enabled, Mode=OneWay}"
+                                                  yc:SafeToggle.Model="{x:Bind Mode=OneWay}"
+                                                  yc:SafeToggle.IsOn="{x:Bind Enabled, Mode=OneWay}"
                                                   OnContent="" OffContent=""
                                                   MinWidth="0"
                                                   VerticalAlignment="Center"
@@ -388,7 +389,8 @@
                                                           MinWidth="0"
                                                           HorizontalAlignment="Right"
                                                           IsEnabled="{x:Bind CanToggleEnabled, Mode=OneWay}"
-                                                          IsOn="{x:Bind Enabled, Mode=OneWay}"
+                                                          yc:SafeToggle.Model="{x:Bind Mode=OneWay}"
+                                                          yc:SafeToggle.IsOn="{x:Bind Enabled, Mode=OneWay}"
                                                           OnContent="" OffContent=""
                                                           Toggled="OnTaskEnabledToggled">
                                                 <ToolTipService.ToolTip>
@@ -478,7 +480,8 @@
                                                                       Width="44"
                                                                       MinWidth="0"
                                                                       HorizontalAlignment="Right"
-                                                                      IsOn="{x:Bind Enabled, Mode=OneWay}"
+                                                                      yc:SafeToggle.Model="{x:Bind Mode=OneWay}"
+                                                                      yc:SafeToggle.IsOn="{x:Bind Enabled, Mode=OneWay}"
                                                                       OnContent="" OffContent=""
                                                                       Toggled="OnSubtaskEnabledToggled">
                                                             <ToolTipService.ToolTip>
