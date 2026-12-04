@@ -96,7 +96,17 @@ public partial class App : Application
                     {
                         if (string.Equals(cmdArgs[i], "--preview-page", System.StringComparison.OrdinalIgnoreCase))
                         {
-                            ViewModel.Navigate(cmdArgs[i + 1]);
+                            var previewTarget = cmdArgs[i + 1];
+                            if (string.Equals(previewTarget, "home-drawer", System.StringComparison.OrdinalIgnoreCase))
+                            {
+                                Views.HomePage.AutoOpenDrawerOnPreview = true;
+                                ViewModel.Navigate("home");
+                                (MainWindow?.CurrentPage as Views.HomePage)?.OpenQuickDrawerForPreview();
+                            }
+                            else
+                            {
+                                ViewModel.Navigate(previewTarget);
+                            }
                         }
                         else if (string.Equals(cmdArgs[i], "--save-preview-png", System.StringComparison.OrdinalIgnoreCase))
                         {

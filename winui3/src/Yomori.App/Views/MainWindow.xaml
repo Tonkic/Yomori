@@ -10,103 +10,495 @@
 
     <Grid x:Name="RootGrid">
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
+            <RowDefinition Height="48" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- ===== 云母主题的着色层 =====
-             铺满整窗、不参与命中测试，压在系统画的 Mica 之上、所有内容之下。
-             不透明度由设置里的「背景不透明度」控制（100 = 完全盖住云母，0 = 完全透出云母）；
-             选「纯色」时它整块收起，改由 RootGrid 自己画底色。
-             必须是 RootGrid 的第一个子元素 —— 否则会盖住标题栏与导航区。 -->
+        <!-- ===== 底层 0：云母/纯色回退底板 ===== -->
         <Border x:Name="BackdropTint"
                 Grid.Row="0" Grid.RowSpan="2"
                 IsHitTestVisible="False"
                 Visibility="Collapsed" />
 
-        <!-- ===== 极简无干扰标题栏 ===== -->
-        <Grid x:Name="AppTitleBar" Height="44" Canvas.ZIndex="1">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-            </Grid.ColumnDefinitions>
+        <!-- ===== 底层 1：Collapse 风 100% 跨窗无界壁纸引擎（单张限宽解码，贯穿顶栏与极窄侧栏） ===== -->
+        <Grid x:Name="WindowWallpaperLayer"
+              Grid.Row="0" Grid.RowSpan="2"
+              IsHitTestVisible="False">
+            <Image x:Name="WindowWallpaperImage"
+                   Stretch="UniformToFill"
+                   Visibility="Collapsed" />
 
-            <Image
-                x:Name="TitleBarLogo"
-                Grid.Column="1"
-                Width="20" Height="20" Margin="16,0,9,0"
-                Stretch="Uniform"
-                AutomationProperties.Name="Yomori" />
+            <!-- 主舞台电影感边缘暗角（仅压暗顶栏 72px 与底部 220px 边缘，中间 75% 壁纸通透无遮挡） -->
+            <Grid x:Name="WindowWallpaperStageVignette" Visibility="Collapsed">
+                <Border VerticalAlignment="Top" Height="84">
+                    <Border.Background>
+                        <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,1">
+                            <GradientStop Color="#7807090E" Offset="0" />
+                            <GradientStop Color="#2407090E" Offset="0.58" />
+                            <GradientStop Color="#0007090E" Offset="1" />
+                        </LinearGradientBrush>
+                    </Border.Background>
+                </Border>
+                <Border VerticalAlignment="Bottom" Height="230">
+                    <Border.Background>
+                        <LinearGradientBrush StartPoint="0.5,1" EndPoint="0.5,0">
+                            <GradientStop Color="#AD07090E" Offset="0" />
+                            <GradientStop Color="#4407090E" Offset="0.52" />
+                            <GradientStop Color="#0007090E" Offset="1" />
+                        </LinearGradientBrush>
+                    </Border.Background>
+                </Border>
+            </Grid>
 
-            <TextBlock Grid.Column="2"
-                       Text="Yomori"
-                       FontSize="13"
-                       FontWeight="SemiBold"
-                       CharacterSpacing="15"
-                       Foreground="{ThemeResource YomoriTextPrimaryBrush}"
-                       VerticalAlignment="Center" />
+            <!-- 子页面通透雾化遮罩（切到任务/通道/设置等子页时平滑开启，零 GPU 额外模糊表面开销） -->
+            <Border x:Name="WindowWallpaperSubpageVeil"
+                    Background="{ThemeResource YomoriSubpageVeilBrush}"
+                    Visibility="Collapsed" />
         </Grid>
 
-        <!-- ===== 主体：极简侧栏（两字导航） + 全宽纯净画布 ===== -->
+        <!-- ===== 顶栏（48px 全透明悬浮：左品牌 · 中央 Collapse 通道/MCP 玻璃胶囊 · 右换图/状态/通知） ===== -->
+        <Grid x:Name="HeaderBarHost" Grid.Row="0" Height="48" Canvas.ZIndex="10">
+            <!-- 原生拖拽区（中间与右侧交互胶囊通过 InputNonClientPointerSource 设为 Passthrough 可点击） -->
+            <Grid x:Name="AppTitleBar" Background="Transparent" />
+
+            <!-- 左侧：悬浮品牌徽标（不拦截拖拽） -->
+            <Border HorizontalAlignment="Left"
+                    VerticalAlignment="Center"
+                    Margin="12,0,0,0"
+                    Padding="9,5,12,5"
+                    CornerRadius="15"
+                    Background="{ThemeResource YomoriGlassChipBrush}"
+                    BorderBrush="{ThemeResource YomoriGlassBorderBrush}"
+                    BorderThickness="1"
+                    IsHitTestVisible="False">
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <Image x:Name="TitleBarLogo"
+                           Width="18" Height="18"
+                           Stretch="Uniform"
+                           AutomationProperties.Name="Yomori" />
+                    <TextBlock Text="Yomori"
+                               FontSize="13"
+                               FontWeight="SemiBold"
+                               CharacterSpacing="12"
+                               Foreground="{ThemeResource YomoriTextPrimaryBrush}"
+                               VerticalAlignment="Center" />
+                </StackPanel>
+            </Border>
+
+            <!-- 中央：Collapse 标志性一体化毛玻璃胶囊（通道快切 + MCP 状态 + 子页迷你运行条） -->
+            <Border x:Name="HeaderCenterCapsule"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Height="36"
+                    Padding="5,3"
+                    CornerRadius="18"
+                    Background="{ThemeResource YomoriGlassHudBrush}"
+                    BorderBrush="{ThemeResource YomoriGlassBorderBrush}"
+                    BorderThickness="1">
+                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                    <!-- 通道/游戏范围快切下拉 -->
+                    <DropDownButton x:Name="CurrentChannelButton"
+                                    Height="28"
+                                    Padding="10,0,8,0"
+                                    CornerRadius="14"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    FontSize="12.5"
+                                    FontWeight="Medium"
+                                    ToolTipService.ToolTip="切换当前通道或直达实时画面">
+                        <DropDownButton.Flyout>
+                            <MenuFlyout x:Name="CurrentChannelFlyout"
+                                        Opening="OnCurrentChannelFlyoutOpening"
+                                        Placement="Bottom" />
+                        </DropDownButton.Flyout>
+                    </DropDownButton>
+
+                    <Border Width="1" Height="14" Background="{ThemeResource YomoriSubtleDividerBrush}" VerticalAlignment="Center" />
+
+                    <!-- PlaySage 主控 MCP 极简胶囊 -->
+                    <Button x:Name="McpStatusButton"
+                            Height="28"
+                            Padding="10,0"
+                            CornerRadius="14"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            VerticalAlignment="Center"
+                            AutomationProperties.Name="MCP 主控服务状态"
+                            ToolTipService.ToolTip="查看 PlaySage MCP 端点与 AI 输入租约">
+                        <Button.Flyout>
+                            <Flyout x:Name="McpStatusFlyout"
+                                    Placement="Bottom"
+                                    Opened="OnMcpFlyoutOpened">
+                                <Flyout.FlyoutPresenterStyle>
+                                    <Style TargetType="FlyoutPresenter">
+                                        <Setter Property="CornerRadius" Value="14" />
+                                        <Setter Property="Padding" Value="16" />
+                                        <Setter Property="Background" Value="{ThemeResource YomoriSurface1Brush}" />
+                                        <Setter Property="BorderBrush" Value="{ThemeResource YomoriSemanticBorderBrush}" />
+                                        <Setter Property="BorderThickness" Value="1" />
+                                    </Style>
+                                </Flyout.FlyoutPresenterStyle>
+                                <StackPanel Width="300" Spacing="10">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                            <FontIcon Glyph="&#xE968;" FontSize="14" Foreground="{ThemeResource YomoriUiAccentBrush}" />
+                                            <TextBlock Text="PlaySage MCP" Style="{StaticResource YomoriGroupTitleStyle}" />
+                                        </StackPanel>
+                                        <Border Grid.Column="1" Padding="8,2" CornerRadius="10"
+                                                Background="{ThemeResource YomoriSurface2Brush}">
+                                            <TextBlock x:Name="McpFlyoutModeBadge" Text="只读" FontSize="11"
+                                                       Foreground="{ThemeResource YomoriTextSecondaryBrush}" />
+                                        </Border>
+                                    </Grid>
+
+                                    <Border Padding="10,8" CornerRadius="8"
+                                            Background="{ThemeResource YomoriSurface2Brush}">
+                                        <Grid ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock x:Name="McpFlyoutEndpointText"
+                                                       Text="http://127.0.0.1:23100/mcp/"
+                                                       FontSize="12"
+                                                       VerticalAlignment="Center"
+                                                       FontFamily="Cascadia Mono, Consolas, monospace"
+                                                       Foreground="{ThemeResource YomoriTextPrimaryBrush}"
+                                                       IsTextSelectionEnabled="True" />
+                                            <Button Grid.Column="1" Width="26" Height="26" Padding="0"
+                                                    Style="{StaticResource YomoriIconButtonStyle}"
+                                                    Click="OnCopyMcpEndpointClicked"
+                                                    ToolTipService.ToolTip="复制端点">
+                                                <FontIcon Glyph="&#xE8C8;" FontSize="12" />
+                                            </Button>
+                                        </Grid>
+                                    </Border>
+
+                                    <TextBlock x:Name="McpFlyoutLeaseText"
+                                               Text="无活动控制租约"
+                                               Style="{StaticResource YomoriCaptionStyle}"
+                                               TextWrapping="Wrap" />
+
+                                    <Button x:Name="McpReleaseLeaseButton"
+                                            HorizontalAlignment="Stretch"
+                                            IsEnabled="False"
+                                            Style="{StaticResource YomoriDangerOutlineButtonStyle}"
+                                            Click="OnReleaseMcpLeaseClicked">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <FontIcon Glyph="&#xE785;" FontSize="12" />
+                                            <TextBlock Text="释放控制租约" />
+                                        </StackPanel>
+                                    </Button>
+                                </StackPanel>
+                            </Flyout>
+                        </Button.Flyout>
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Ellipse x:Name="McpStatusDot" Width="7" Height="7" VerticalAlignment="Center"
+                                     Fill="{ThemeResource YomoriSuccessBrush}" />
+                            <FontIcon x:Name="McpStatusGlyph" Glyph="&#xE968;" FontSize="11"
+                                      Visibility="Collapsed"
+                                      Foreground="{ThemeResource YomoriTextSecondaryBrush}" VerticalAlignment="Center" />
+                            <TextBlock x:Name="McpStatusText" Text="MCP" FontSize="12"
+                                       Foreground="{ThemeResource YomoriTextPrimaryBrush}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+
+                    <!-- 子页面迷你执行胶囊（主舞台空闲时隐藏，交给左下角 Collapse 巨型主按钮） -->
+                    <StackPanel x:Name="HeaderSubpageRunGroup"
+                                Orientation="Horizontal"
+                                Spacing="4"
+                                Visibility="Collapsed"
+                                VerticalAlignment="Center">
+                        <Border Width="1" Height="14" Background="{ThemeResource YomoriSubtleDividerBrush}" VerticalAlignment="Center" />
+
+                        <Button x:Name="StartButton"
+                                TabIndex="0"
+                                Height="28"
+                                Padding="12,0"
+                                CornerRadius="14"
+                                Style="{StaticResource AccentButtonStyle}"
+                                IsEnabled="{x:Bind VM.CanStart, Mode=OneWay}"
+                                Click="OnStartClicked">
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <FontIcon Glyph="&#xE768;" FontSize="10" />
+                                <TextBlock Text="开始" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+
+                        <Button x:Name="PauseButton"
+                                TabIndex="1"
+                                Height="28"
+                                Padding="10,0"
+                                CornerRadius="14"
+                                Visibility="Collapsed"
+                                IsEnabled="{x:Bind VM.CanPause, Mode=OneWay}"
+                                Click="OnPauseClicked">
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <FontIcon Glyph="&#xE769;" FontSize="10" />
+                                <TextBlock Text="暂停" FontSize="12" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+
+                        <Button x:Name="ResumeButton"
+                                TabIndex="2"
+                                Height="28"
+                                Padding="10,0"
+                                CornerRadius="14"
+                                Visibility="Collapsed"
+                                IsEnabled="{x:Bind VM.IsRunning, Mode=OneWay}"
+                                Click="OnResumeClicked">
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <FontIcon Glyph="&#xE768;" FontSize="10" Foreground="{ThemeResource YomoriUiAccentBrush}" />
+                                <TextBlock Text="继续" FontSize="12" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+
+                        <Button x:Name="StopButton"
+                                TabIndex="3"
+                                Height="28"
+                                Padding="10,0"
+                                CornerRadius="14"
+                                Visibility="Collapsed"
+                                IsEnabled="{x:Bind VM.CanStop, Mode=OneWay}"
+                                Click="OnStopClicked"
+                                Style="{StaticResource YomoriDangerOutlineButtonStyle}">
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <ProgressRing x:Name="StopProgress"
+                                              Width="12" Height="12"
+                                              IsActive="True"
+                                              Visibility="Collapsed" />
+                                <FontIcon x:Name="StopIcon" Glyph="&#xE71A;" FontSize="9" />
+                                <TextBlock x:Name="StopButtonText" Text="停止 F8" FontSize="12" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+
+                        <Button x:Name="CancelShutdownButton"
+                                Height="28"
+                                Padding="10,0"
+                                CornerRadius="14"
+                                Visibility="Collapsed"
+                                Click="OnCancelShutdownClicked"
+                                ToolTipService.ToolTip="取消任务完成后的自动关机计划">
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <FontIcon Glyph="&#xE7E8;" FontSize="11" Foreground="{ThemeResource YomoriWarningBrush}" />
+                                <TextBlock Text="取消关机" FontSize="12" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- 右侧：避开系统最小化/最大化/关闭区（预留 146px），悬浮换壁纸、实时态势胶囊与通知铃铛 -->
+            <StackPanel x:Name="HeaderRightCluster"
+                        Orientation="Horizontal"
+                        Spacing="8"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Center"
+                        Margin="0,0,146,0">
+
+                <!-- 换壁纸按钮（左键立即随机换图，右键可固定/打开图库/恢复随机） -->
+                <Button x:Name="WindowShuffleWallpaperButton"
+                        Width="32" Height="32" Padding="0" CornerRadius="16"
+                        Background="{ThemeResource YomoriGlassChipBrush}"
+                        BorderBrush="{ThemeResource YomoriGlassBorderBrush}"
+                        BorderThickness="1"
+                        Click="OnWindowShuffleWallpaperClicked"
+                        AutomationProperties.Name="切换背景壁纸"
+                        ToolTipService.ToolTip="换一张壁纸（右键可固定或打开图库）">
+                    <Button.ContextFlyout>
+                        <MenuFlyout Opening="OnWindowWallpaperMenuOpening">
+                            <MenuFlyoutItem x:Name="WindowShuffleMenuItem" Text="换一张随机壁纸" Click="OnWindowShuffleWallpaperClicked" />
+                            <MenuFlyoutItem Text="固定本地壁纸…" Click="OnWindowPinWallpaperClicked" />
+                            <MenuFlyoutItem Text="打开壁纸目录" Click="OnWindowOpenWallpaperFolderClicked" />
+                            <MenuFlyoutSeparator />
+                            <MenuFlyoutItem x:Name="WindowRestoreRandomMenuItem" Text="恢复随机轮换" Click="OnWindowRestoreRandomWallpaperClicked" />
+                        </MenuFlyout>
+                    </Button.ContextFlyout>
+                    <FontIcon Glyph="&#xE8B1;" FontSize="12.5" Foreground="{ThemeResource YomoriTextPrimaryBrush}" />
+                </Button>
+
+                <!-- 运行进度胶囊（点击展开/收起右侧遥测抽屉） -->
+                <Button x:Name="TopStatusPill"
+                        Height="32"
+                        Padding="12,0"
+                        CornerRadius="16"
+                        Background="{ThemeResource YomoriGlassChipBrush}"
+                        BorderBrush="{ThemeResource YomoriGlassBorderBrush}"
+                        BorderThickness="1"
+                        Click="OnToggleSideStatus"
+                        ToolTipService.ToolTip="展开或收起实时运行遥测抽屉">
+                    <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                        <Ellipse x:Name="TopStatusPillDot" Width="7" Height="7" VerticalAlignment="Center"
+                                 Fill="{ThemeResource YomoriIdleDecorBrush}" />
+                        <TextBlock x:Name="TopStatusPillText" Text="空闲" FontSize="12"
+                                   Foreground="{ThemeResource YomoriTextPrimaryBrush}" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+
+                <!-- 圆形通知铃铛 -->
+                <Button x:Name="NotifyButton"
+                        Width="32" Height="32" Padding="0" CornerRadius="16"
+                        Background="{ThemeResource YomoriGlassChipBrush}"
+                        BorderBrush="{ThemeResource YomoriGlassBorderBrush}"
+                        BorderThickness="1"
+                        ToolTipService.ToolTip="通知">
+                    <Button.Flyout>
+                        <Flyout x:Name="NotifyFlyout" Placement="BottomEdgeAlignedRight"
+                                Opened="OnNotifyFlyoutOpened">
+                            <Grid Width="360" RowSpacing="8">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                </Grid.RowDefinitions>
+
+                                <Grid Grid.Row="0" ColumnSpacing="4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="通知"
+                                               FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <HyperlinkButton Grid.Column="1" Content="全部已读"
+                                                     Click="OnMarkAllNotificationsRead" />
+                                    <HyperlinkButton Grid.Column="2" Content="清空"
+                                                     Click="OnClearNotifications" />
+                                </Grid>
+
+                                <ListView x:Name="NotifyList" Grid.Row="1"
+                                          SelectionMode="None"
+                                          IsItemClickEnabled="True"
+                                          MaxHeight="340" MinHeight="64"
+                                          ItemClick="OnNotificationClicked">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="models:AppNotification">
+                                            <Grid ColumnSpacing="8" Padding="0,4">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Grid.Column="0" Spacing="2">
+                                                    <TextBlock Text="{x:Bind Title}" TextWrapping="Wrap" />
+                                                    <TextBlock Text="{x:Bind Body, Mode=OneWay}" TextWrapping="Wrap"
+                                                               FontSize="12" Opacity="0.7" />
+                                                    <ProgressBar Value="{x:Bind Progress, Mode=OneWay}"
+                                                                 Maximum="100"
+                                                                 Height="3" Margin="0,2,0,0"
+                                                                 Opacity="{x:Bind ProgressOpacity, Mode=OneWay}" />
+                                                </StackPanel>
+                                                <TextBlock Grid.Column="1" Text="{x:Bind TimeText}"
+                                                           FontSize="11" Opacity="0.55"
+                                                           VerticalAlignment="Top" />
+                                                <Button Grid.Column="2"
+                                                        Click="OnDeleteNotificationClicked"
+                                                        Tag="{x:Bind}"
+                                                        Width="26" Height="26" Padding="0"
+                                                        Background="Transparent"
+                                                        BorderThickness="0"
+                                                        VerticalAlignment="Center"
+                                                        ToolTipService.ToolTip="删除">
+                                                    <FontIcon Glyph="&#xE711;" FontSize="11" />
+                                                </Button>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+
+                                <TextBlock x:Name="NotifyEmptyHint" Grid.Row="1"
+                                           Text="暂无通知"
+                                           Opacity="0.55" FontSize="12"
+                                           HorizontalAlignment="Center"
+                                           VerticalAlignment="Center" />
+                            </Grid>
+                        </Flyout>
+                    </Button.Flyout>
+
+                    <Grid>
+                        <FontIcon x:Name="NotifyIcon" Glyph="&#xEA8F;" FontSize="13.5"
+                                  Foreground="{ThemeResource YomoriTextPrimaryBrush}"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center"
+                                  RenderTransformOrigin="0.5,0.5">
+                            <FontIcon.RenderTransform>
+                                <RotateTransform x:Name="NotifyRotate" Angle="0" />
+                            </FontIcon.RenderTransform>
+                        </FontIcon>
+
+                        <Border x:Name="NotifyDot"
+                                Width="7" Height="7" CornerRadius="4"
+                                Background="#FFF87171"
+                                HorizontalAlignment="Right" VerticalAlignment="Top"
+                                Margin="0,1,2,0"
+                                Visibility="Collapsed" />
+                    </Grid>
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <!-- ===== 主体：Collapse 54px 极窄半透明纯图标侧轨 + 全宽无界画布 ===== -->
         <NavigationView x:Name="NavView"
                         Grid.Row="1"
                         TabIndex="10"
+                        Background="Transparent"
                         PaneOpening="OnNavPaneOpening"
                         PaneClosed="OnNavPaneClosed"
+                        IsPaneToggleButtonVisible="False"
                         IsBackButtonVisible="Collapsed"
                         IsSettingsVisible="False"
-                        PaneDisplayMode="Left"
-                        OpenPaneLength="196"
-                        CompactPaneLength="48"
-                        IsPaneOpen="True"
+                        PaneDisplayMode="LeftCompact"
+                        OpenPaneLength="54"
+                        CompactPaneLength="54"
+                        IsPaneOpen="False"
                         SelectionChanged="OnNavigationSelectionChanged"
                         ItemInvoked="OnNavigationItemInvoked">
 
             <NavigationView.MenuItems>
-                <NavigationViewItem Tag="home" Content="概览" ToolTipService.ToolTip="工作台概览">
+                <NavigationViewItem Tag="home" Content="主舞台" ToolTipService.ToolTip="主舞台概览">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE80F;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
 
-                <NavigationViewItem x:Name="ChannelsNavItem"
-                                    Tag="channels"
-                                    Content="通道"
-                                    ToolTipService.ToolTip="远程与本机副会话通道"
-                                    SelectsOnInvoked="False"
-                                    IsExpanded="True">
+                <NavigationViewItem Tag="multiview" Content="画面" ToolTipService.ToolTip="实时同屏画面">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE7F4;" />
                     </NavigationViewItem.Icon>
-                    <NavigationViewItem.MenuItems>
-                        <NavigationViewItem Tag="channel-mgmt" Content="通道设置">
-                            <NavigationViewItem.Icon>
-                                <FontIcon Glyph="&#xE713;" />
-                            </NavigationViewItem.Icon>
-                        </NavigationViewItem>
-                    </NavigationViewItem.MenuItems>
                 </NavigationViewItem>
 
-                <NavigationViewItem Tag="tasks" Content="任务" ToolTipService.ToolTip="按通道编排脚本队列">
+                <NavigationViewItem Tag="tasks" Content="任务" ToolTipService.ToolTip="任务脚本编排">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE8FD;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
 
+                <NavigationViewItem Tag="channel-mgmt" Content="通道" ToolTipService.ToolTip="后台通道与账户">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE77B;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+
                 <NavigationViewItemSeparator />
 
-                <NavigationViewItem Tag="stats" Content="统计" ToolTipService.ToolTip="历史运行次数与耗时">
+                <NavigationViewItem Tag="stats" Content="统计" ToolTipService.ToolTip="历史耗时统计">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE9D9;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Tag="logs" Content="日志" ToolTipService.ToolTip="实时调度与诊断流">
+                <NavigationViewItem Tag="logs" Content="日志" ToolTipService.ToolTip="运行诊断日志">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE756;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
+
+                <!-- 兼容保留隐藏节点（单通道跳转现集中在顶栏中央胶囊与首页右侧通道坞） -->
+                <NavigationViewItem x:Name="ChannelsNavItem"
+                                    Tag="channels"
+                                    Visibility="Collapsed"
+                                    SelectsOnInvoked="False" />
             </NavigationView.MenuItems>
 
             <NavigationView.FooterMenuItems>
@@ -124,329 +516,18 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
-                    <!-- 左：极简顶栏 + 页面容器 -->
+                    <!-- 页面容器（零多余内顶栏，直接全画布沉浸铺开） -->
                     <Grid Grid.Column="0">
                         <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
 
-                        <!-- 极简无边框顶部操作条：空闲时只露唯一主行动按钮，灰置按钮全部隐藏 -->
-                        <Grid Grid.Row="0" Margin="22,6,22,4" ColumnSpacing="8">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
+                        <Frame x:Name="ContentFrame" Grid.Row="0" Background="Transparent" />
 
-                            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                <DropDownButton x:Name="CurrentChannelButton"
-                                                Visibility="Collapsed"
-                                                MinWidth="110"
-                                                CornerRadius="16"
-                                                ToolTipService.ToolTip="切换当前通道">
-                                    <DropDownButton.Flyout>
-                                        <MenuFlyout x:Name="CurrentChannelFlyout"
-                                                    Opening="OnCurrentChannelFlyoutOpening"
-                                                    Placement="BottomEdgeAlignedLeft" />
-                                    </DropDownButton.Flyout>
-                                </DropDownButton>
-
-                                <Button x:Name="StartButton"
-                                        TabIndex="0"
-                                        Height="34"
-                                        Padding="16,0"
-                                        CornerRadius="17"
-                                        Style="{StaticResource AccentButtonStyle}"
-                                        IsEnabled="{x:Bind VM.CanStart, Mode=OneWay}"
-                                        Click="OnStartClicked">
-                                    <StackPanel Orientation="Horizontal" Spacing="7">
-                                        <FontIcon Glyph="&#xE768;" FontSize="11" />
-                                        <TextBlock Text="开始运行" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                </Button>
-
-                                <Button x:Name="PauseButton"
-                                        TabIndex="1"
-                                        Height="34"
-                                        Padding="14,0"
-                                        CornerRadius="17"
-                                        Visibility="Collapsed"
-                                        IsEnabled="{x:Bind VM.CanPause, Mode=OneWay}"
-                                        Click="OnPauseClicked">
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <FontIcon Glyph="&#xE769;" FontSize="11" />
-                                        <TextBlock Text="暂停" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                </Button>
-
-                                <Button x:Name="ResumeButton"
-                                        TabIndex="2"
-                                        Height="34"
-                                        Padding="14,0"
-                                        CornerRadius="17"
-                                        Visibility="Collapsed"
-                                        IsEnabled="{x:Bind VM.IsRunning, Mode=OneWay}"
-                                        Click="OnResumeClicked">
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <FontIcon Glyph="&#xE768;" FontSize="11" Foreground="{ThemeResource YomoriUiAccentBrush}" />
-                                        <TextBlock Text="继续" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                </Button>
-
-                                <Button x:Name="StopButton"
-                                        TabIndex="3"
-                                        Height="34"
-                                        Padding="14,0"
-                                        CornerRadius="17"
-                                        Visibility="Collapsed"
-                                        IsEnabled="{x:Bind VM.CanStop, Mode=OneWay}"
-                                        Click="OnStopClicked"
-                                        Style="{StaticResource YomoriDangerOutlineButtonStyle}">
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <ProgressRing x:Name="StopProgress"
-                                                      Width="13" Height="13"
-                                                      IsActive="True"
-                                                      Visibility="Collapsed" />
-                                        <FontIcon x:Name="StopIcon" Glyph="&#xE71A;" FontSize="10" />
-                                        <TextBlock x:Name="StopButtonText" Text="停止 · F8" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                </Button>
-
-                                <Button x:Name="CancelShutdownButton"
-                                        Height="32"
-                                        Padding="12,0"
-                                        CornerRadius="16"
-                                        Visibility="Collapsed"
-                                        Click="OnCancelShutdownClicked"
-                                        ToolTipService.ToolTip="取消任务完成后的自动关机计划">
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <FontIcon Glyph="&#xE7E8;" FontSize="12" Foreground="{ThemeResource YomoriWarningBrush}" />
-                                        <TextBlock Text="取消关机" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                </Button>
-                            </StackPanel>
-
-                            <!-- 运行进度胶囊（点击可滑出/收起右侧遥测抽屉，默认收起不占空间） -->
-                            <Button x:Name="TopStatusPill"
-                                    Grid.Column="1"
-                                    Height="32"
-                                    Padding="12,0"
-                                    CornerRadius="16"
-                                    Background="{ThemeResource YomoriSurface1TranslucentBrush}"
-                                    BorderBrush="{ThemeResource YomoriSemanticBorderBrush}"
-                                    BorderThickness="1"
-                                    Click="OnToggleSideStatus"
-                                    ToolTipService.ToolTip="点击展开或收起实时运行进度抽屉">
-                                <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
-                                    <Ellipse x:Name="TopStatusPillDot" Width="7" Height="7" VerticalAlignment="Center"
-                                             Fill="{ThemeResource YomoriIdleDecorBrush}" />
-                                    <TextBlock x:Name="TopStatusPillText" Text="空闲" FontSize="12"
-                                               Foreground="{ThemeResource YomoriTextSecondaryBrush}" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
-
-                            <!-- PlaySage 主控 MCP 极简胶囊 -->
-                            <Button x:Name="McpStatusButton"
-                                    Grid.Column="2"
-                                    Height="32"
-                                    Padding="12,0"
-                                    CornerRadius="16"
-                                    Background="{ThemeResource YomoriSurface1TranslucentBrush}"
-                                    BorderBrush="{ThemeResource YomoriSemanticBorderBrush}"
-                                    BorderThickness="1"
-                                    VerticalAlignment="Center"
-                                    AutomationProperties.Name="MCP 主控服务状态"
-                                    ToolTipService.ToolTip="查看 MCP 端点与 AI 输入租约">
-                                <Button.Flyout>
-                                    <Flyout x:Name="McpStatusFlyout"
-                                            Placement="BottomEdgeAlignedRight"
-                                            Opened="OnMcpFlyoutOpened">
-                                        <Flyout.FlyoutPresenterStyle>
-                                            <Style TargetType="FlyoutPresenter">
-                                                <Setter Property="CornerRadius" Value="14" />
-                                                <Setter Property="Padding" Value="16" />
-                                                <Setter Property="Background" Value="{ThemeResource YomoriSurface1Brush}" />
-                                                <Setter Property="BorderBrush" Value="{ThemeResource YomoriSemanticBorderBrush}" />
-                                                <Setter Property="BorderThickness" Value="1" />
-                                            </Style>
-                                        </Flyout.FlyoutPresenterStyle>
-                                        <StackPanel Width="300" Spacing="10">
-                                            <Grid ColumnSpacing="8">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="*" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                </Grid.ColumnDefinitions>
-                                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                                    <FontIcon Glyph="&#xE968;" FontSize="14" Foreground="{ThemeResource YomoriUiAccentBrush}" />
-                                                    <TextBlock Text="PlaySage MCP" Style="{StaticResource YomoriGroupTitleStyle}" />
-                                                </StackPanel>
-                                                <Border Grid.Column="1" Padding="8,2" CornerRadius="10"
-                                                        Background="{ThemeResource YomoriSurface2Brush}">
-                                                    <TextBlock x:Name="McpFlyoutModeBadge" Text="只读" FontSize="11"
-                                                               Foreground="{ThemeResource YomoriTextSecondaryBrush}" />
-                                                </Border>
-                                            </Grid>
-
-                                            <Border Padding="10,8" CornerRadius="8"
-                                                    Background="{ThemeResource YomoriSurface2Brush}">
-                                                <Grid ColumnSpacing="8">
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="*" />
-                                                        <ColumnDefinition Width="Auto" />
-                                                    </Grid.ColumnDefinitions>
-                                                    <TextBlock x:Name="McpFlyoutEndpointText"
-                                                               Text="http://127.0.0.1:23100/mcp/"
-                                                               FontSize="12"
-                                                               VerticalAlignment="Center"
-                                                               FontFamily="Cascadia Mono, Consolas, monospace"
-                                                               Foreground="{ThemeResource YomoriTextPrimaryBrush}"
-                                                               IsTextSelectionEnabled="True" />
-                                                    <Button Grid.Column="1" Width="26" Height="26" Padding="0"
-                                                            Style="{StaticResource YomoriIconButtonStyle}"
-                                                            Click="OnCopyMcpEndpointClicked"
-                                                            ToolTipService.ToolTip="复制端点">
-                                                        <FontIcon Glyph="&#xE8C8;" FontSize="12" />
-                                                    </Button>
-                                                </Grid>
-                                            </Border>
-
-                                            <TextBlock x:Name="McpFlyoutLeaseText"
-                                                       Text="无活动控制租约"
-                                                       Style="{StaticResource YomoriCaptionStyle}"
-                                                       TextWrapping="Wrap" />
-
-                                            <Button x:Name="McpReleaseLeaseButton"
-                                                    HorizontalAlignment="Stretch"
-                                                    IsEnabled="False"
-                                                    Style="{StaticResource YomoriDangerOutlineButtonStyle}"
-                                                    Click="OnReleaseMcpLeaseClicked">
-                                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                                    <FontIcon Glyph="&#xE785;" FontSize="12" />
-                                                    <TextBlock Text="释放控制租约" />
-                                                </StackPanel>
-                                            </Button>
-                                        </StackPanel>
-                                    </Flyout>
-                                </Button.Flyout>
-                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                    <Ellipse x:Name="McpStatusDot" Width="7" Height="7" VerticalAlignment="Center"
-                                             Fill="{ThemeResource YomoriSuccessBrush}" />
-                                    <FontIcon x:Name="McpStatusGlyph" Glyph="&#xE968;" FontSize="11"
-                                              Visibility="Collapsed"
-                                              Foreground="{ThemeResource YomoriTextSecondaryBrush}" VerticalAlignment="Center" />
-                                    <TextBlock x:Name="McpStatusText" Text="MCP" FontSize="12"
-                                               Foreground="{ThemeResource YomoriTextSecondaryBrush}" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
-
-                            <!-- 极简圆形通知铃铛 -->
-                            <Button x:Name="NotifyButton" Grid.Column="3"
-                                    Width="32" Height="32" Padding="0" CornerRadius="16"
-                                    Background="{ThemeResource YomoriSurface1TranslucentBrush}"
-                                    BorderBrush="{ThemeResource YomoriSemanticBorderBrush}"
-                                    BorderThickness="1"
-                                    ToolTipService.ToolTip="通知">
-                                <Button.Flyout>
-                                    <Flyout x:Name="NotifyFlyout" Placement="BottomEdgeAlignedRight"
-                                            Opened="OnNotifyFlyoutOpened">
-                                        <Grid Width="360" RowSpacing="8">
-                                            <Grid.RowDefinitions>
-                                                <RowDefinition Height="Auto" />
-                                                <RowDefinition Height="*" />
-                                            </Grid.RowDefinitions>
-
-                                            <Grid Grid.Row="0" ColumnSpacing="4">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="*" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                </Grid.ColumnDefinitions>
-                                                <TextBlock Grid.Column="0" Text="通知"
-                                                           FontWeight="SemiBold" VerticalAlignment="Center" />
-                                                <HyperlinkButton Grid.Column="1" Content="全部已读"
-                                                                 Click="OnMarkAllNotificationsRead" />
-                                                <HyperlinkButton Grid.Column="2" Content="清空"
-                                                                 Click="OnClearNotifications" />
-                                            </Grid>
-
-                                            <ListView x:Name="NotifyList" Grid.Row="1"
-                                                      SelectionMode="None"
-                                                      IsItemClickEnabled="True"
-                                                      MaxHeight="340" MinHeight="64"
-                                                      ItemClick="OnNotificationClicked">
-                                                <ListView.ItemTemplate>
-                                                    <DataTemplate x:DataType="models:AppNotification">
-                                                        <Grid ColumnSpacing="8" Padding="0,4">
-                                                            <Grid.ColumnDefinitions>
-                                                                <ColumnDefinition Width="*" />
-                                                                <ColumnDefinition Width="Auto" />
-                                                                <ColumnDefinition Width="Auto" />
-                                                            </Grid.ColumnDefinitions>
-                                                            <StackPanel Grid.Column="0" Spacing="2">
-                                                                <TextBlock Text="{x:Bind Title}" TextWrapping="Wrap" />
-                                                                <TextBlock Text="{x:Bind Body, Mode=OneWay}" TextWrapping="Wrap"
-                                                                           FontSize="12" Opacity="0.7" />
-                                                                <ProgressBar Value="{x:Bind Progress, Mode=OneWay}"
-                                                                             Maximum="100"
-                                                                             Height="3" Margin="0,2,0,0"
-                                                                             Opacity="{x:Bind ProgressOpacity, Mode=OneWay}" />
-                                                            </StackPanel>
-                                                            <TextBlock Grid.Column="1" Text="{x:Bind TimeText}"
-                                                                       FontSize="11" Opacity="0.55"
-                                                                       VerticalAlignment="Top" />
-                                                            <Button Grid.Column="2"
-                                                                    Click="OnDeleteNotificationClicked"
-                                                                    Tag="{x:Bind}"
-                                                                    Width="26" Height="26" Padding="0"
-                                                                    Background="Transparent"
-                                                                    BorderThickness="0"
-                                                                    VerticalAlignment="Center"
-                                                                    ToolTipService.ToolTip="删除">
-                                                                <FontIcon Glyph="&#xE711;" FontSize="11" />
-                                                            </Button>
-                                                        </Grid>
-                                                    </DataTemplate>
-                                                </ListView.ItemTemplate>
-                                            </ListView>
-
-                                            <TextBlock x:Name="NotifyEmptyHint" Grid.Row="1"
-                                                       Text="暂无通知"
-                                                       Opacity="0.55" FontSize="12"
-                                                       HorizontalAlignment="Center"
-                                                       VerticalAlignment="Center" />
-                                        </Grid>
-                                    </Flyout>
-                                </Button.Flyout>
-
-                                <Grid>
-                                    <FontIcon x:Name="NotifyIcon" Glyph="&#xEA8F;" FontSize="14"
-                                              Foreground="{ThemeResource YomoriTextSecondaryBrush}"
-                                              HorizontalAlignment="Center" VerticalAlignment="Center"
-                                              RenderTransformOrigin="0.5,0.5">
-                                        <FontIcon.RenderTransform>
-                                            <RotateTransform x:Name="NotifyRotate" Angle="0" />
-                                        </FontIcon.RenderTransform>
-                                    </FontIcon>
-
-                                    <Border x:Name="NotifyDot"
-                                            Width="7" Height="7" CornerRadius="4"
-                                            Background="#FFF87171"
-                                            HorizontalAlignment="Right" VerticalAlignment="Top"
-                                            Margin="0,1,2,0"
-                                            Visibility="Collapsed" />
-                                </Grid>
-                            </Button>
-                        </Grid>
-
-                        <!-- 页面容器 -->
-                        <Frame x:Name="ContentFrame" Grid.Row="1" />
-
-                        <!-- P1-A 窄窗降级：底部 96px 粘性执行状态条，点击展开运行日志。 -->
+                        <!-- P1-A 窄窗降级：底部粘性执行状态条，点击展开运行日志。 -->
                         <Border x:Name="BottomStatusStrip"
-                                Grid.Row="2"
+                                Grid.Row="1"
                                 Height="96"
                                 Visibility="Collapsed"
                                 Padding="12,8"

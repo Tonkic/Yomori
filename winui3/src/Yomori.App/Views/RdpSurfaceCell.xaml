@@ -229,7 +229,7 @@
             <!-- 无画面时的极简占位：隐藏冗余说明，保留唯一连接胶囊按钮（覆盖底层 RdpView 默认文字） -->
             <Border x:Name="Placeholder"
                     Margin="0,42,0,0"
-                    Background="{ThemeResource YomoriSurface2Brush}">
+                    Background="{ThemeResource YomoriSurface1Brush}">
                 <StackPanel HorizontalAlignment="Center"
                             VerticalAlignment="Center"
                             Spacing="10">
