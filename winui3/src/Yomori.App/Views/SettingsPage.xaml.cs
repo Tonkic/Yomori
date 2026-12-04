@@ -176,9 +176,10 @@ public sealed partial class SettingsPage : Page
             {
                 foreach (var navItem in nav.Items)
                 {
-                    if (navItem is ListViewItem li && li.Tag is string tag)
+                    if (navItem is ListViewItem li && li.Tag is string tag && tag == key)
                     {
-                        li.IsSelected = tag == key;
+                        nav.SelectedItem = li;
+                        break;
                     }
                 }
             }
@@ -1753,11 +1754,9 @@ public sealed partial class SettingsPage : Page
         SyncClientModeSelection();
         SyncRenderBackendSelection();
         SyncDecodeBackendSelection();
+        ShowSection(_currentSection, resetScroll: false, animate: false);
         if (_rdpAutoDetectDone)
         {
-            // 改主题会让根元素 RequestedTheme 变化、内容树重建，Loaded 再来一次。
-            // 这时把当前分类补回去，否则用户正在看的分类会莫名跳回「常规」。
-            ShowSection(_currentSection, resetScroll: false, animate: false);
             return;
         }
 
