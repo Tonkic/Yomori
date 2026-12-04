@@ -169,6 +169,10 @@ public sealed partial class MainWindow : Window
         // 否则非后台线程会拖住进程退出）
         Closed += (_, _) =>
         {
+            TryFlushAutoSave();
+            GlassEffectSettings.LevelChanged -= OnGlassLevelChanged;
+            GlassEffectSettings.FlushSave();
+
             // 关窗时把最后一次几何同步写掉：防抖定时器很可能还来不及触发
             _placementSaveTimer.Stop();
             PersistWindowPlacement();
@@ -206,7 +210,9 @@ public sealed partial class MainWindow : Window
         // 右侧执行状态栏：建行对象、恢复上次的展开/收起、起 1Hz 刷新
         InitializeSideStatus();
 
-        // Collapse 54px 极窄半透明纯图标侧轨
+        // Collapse 54px 极窄半透明纯图标侧轨 + 顶栏毛玻璃调节浮层
+        WindowGlassButton.Flyout = GlassEffectSettings.CreateTuningFlyout();
+        GlassEffectSettings.LevelChanged += OnGlassLevelChanged;
         InitializeNavPane();
         RootGrid.SizeChanged += OnRootGridSizeChanged;
         HeaderBarHost.Loaded += (_, _) => RefreshTitleBarPassthroughRegions();
@@ -602,7 +608,7 @@ public sealed partial class MainWindow : Window
         }
 
         var dark = RootGrid.ActualTheme == ElementTheme.Dark;
-        SyncSemanticThemePalette(dark);
+        SyncSemanticThemePalette(dark, GlassEffectSettings.Level);
         UpdateTitleBarCaptionColors(dark);
         var (r, g, b) = WindowBackdrops.TintColor(dark);
 
@@ -1252,15 +1258,35 @@ public sealed partial class MainWindow : Window
     /// "改动留在内存里"两种糟糕结果，而落盘失败自有
     /// <c>MainViewModel.ReportAutoSaveFailure</c> 那条链路留痕。</para>
     /// </summary>
+    private void OnGlassLevelChanged(int level)
+    {
+        if (!DispatcherQueue.HasThreadAccess)
+        {
+            DispatcherQueue.TryEnqueue(() => OnGlassLevelChanged(level));
+            return;
+        }
+
+        SyncSemanticThemePalette(RootGrid.ActualTheme == ElementTheme.Dark, level);
+    }
+
     private void TryFlushAutoSave()
     {
         try
         {
+            if (ContentFrame?.Content is Views.TasksPage leavingTasks)
+            {
+                leavingTasks.CommitAndFlushBeforeLeaving();
+            }
+            else if (ContentFrame?.Content is Views.ChannelsPage leavingChannels)
+            {
+                leavingChannels.CommitAndFlushBeforeLeaving();
+            }
+
             VM.FlushAutoSave();
         }
         catch
         {
-            // 退出不因为落盘失败而中断
+            // 退出或切页不因为落盘失败而中断
         }
     }
 
@@ -2723,6 +2749,9 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        // 切页前先把离开页面上未失焦的输入与 600ms 去抖改动完整落盘，杜绝切页返回后数据回退
+        TryFlushAutoSave();
+
         _currentTag = tag;
         SyncWallpaperVeilAndRunBar();
         UpdateCurrentChannelButton();
@@ -3050,10 +3079,119 @@ public sealed partial class MainWindow : Window
         RefreshMcpStatusUi();
     }
 
-    private static void SyncSemanticThemePalette(bool dark)
+    private static void SyncSemanticThemePalette(bool dark, int glassLevel)
     {
         var resources = Application.Current?.Resources;
         if (resources is null) return;
+
+        var clampedGlass = Math.Clamp(glassLevel, 0, 100);
+        var t = clampedGlass / 100.0;
+        var fallbackOnly = clampedGlass <= 0;
+
+        static double Lerp(double a, double b, double ratio) => a + (b - a) * ratio;
+        static byte LerpByte(byte a, byte b, double ratio) =>
+            (byte)Math.Clamp((int)Math.Round(a + (b - a) * ratio), 0, 255);
+
+        static void ApplyGlassToDict(ResourceDictionary dict, bool isDark, double ratio, bool useFallback)
+        {
+            static void TuneAcrylic(
+                ResourceDictionary d, string key, Color tint, Color fallback,
+                double tintOpacity, double lumOpacity, bool forceFallback)
+            {
+                if (d.TryGetValue(key, out var obj) && obj is AcrylicBrush acrylic)
+                {
+                    acrylic.TintColor = tint;
+                    acrylic.FallbackColor = fallback;
+                    acrylic.TintOpacity = Math.Clamp(tintOpacity, 0.0, 1.0);
+                    acrylic.TintLuminosityOpacity = Math.Clamp(lumOpacity, 0.0, 1.0);
+                    acrylic.AlwaysUseFallback = forceFallback;
+                }
+            }
+
+            static void TuneSolid(ResourceDictionary d, string key, byte a, byte r, byte g, byte b)
+            {
+                if (d.TryGetValue(key, out var obj) && obj is SolidColorBrush brush)
+                {
+                    brush.Color = Color.FromArgb(a, r, g, b);
+                }
+            }
+
+            if (isDark)
+            {
+                TuneAcrylic(dict, "YomoriTaskCardGlassBrush",
+                    Color.FromArgb(0xFF, 0x16, 0x1D, 0x2E),
+                    Color.FromArgb(0xF0, 0x17, 0x1C, 0x28),
+                    Lerp(0.86, 0.16, ratio), Lerp(0.84, 0.30, ratio), useFallback);
+                TuneAcrylic(dict, "YomoriSurface1TranslucentBrush",
+                    Color.FromArgb(0xFF, 0x12, 0x17, 0x23),
+                    Color.FromArgb(0xF2, 0x15, 0x19, 0x24),
+                    Lerp(0.90, 0.28, ratio), Lerp(0.88, 0.40, ratio), useFallback);
+                TuneAcrylic(dict, "YomoriGlassHudBrush",
+                    Color.FromArgb(0xFF, 0x0E, 0x13, 0x1E),
+                    Color.FromArgb(0xEE, 0x10, 0x15, 0x21),
+                    Lerp(0.88, 0.24, ratio), Lerp(0.86, 0.36, ratio), useFallback);
+                TuneAcrylic(dict, "YomoriGlassChipBrush",
+                    Color.FromArgb(0xFF, 0x11, 0x17, 0x26),
+                    Color.FromArgb(0xEA, 0x12, 0x18, 0x26),
+                    Lerp(0.86, 0.20, ratio), Lerp(0.84, 0.34, ratio), useFallback);
+
+                var veilAlpha = useFallback ? (byte)0xE6 : LerpByte(0xD6, 0x36, ratio);
+                var borderAlpha = useFallback ? (byte)0x20 : LerpByte(0x22, 0x52, ratio);
+                var specAlpha = useFallback ? (byte)0x08 : LerpByte(0x16, 0x6A, ratio);
+                var trayAlpha = useFallback ? (byte)0x88 : LerpByte(0x52, 0x18, ratio);
+
+                TuneSolid(dict, "YomoriSubpageVeilBrush", veilAlpha, 0x08, 0x0B, 0x12);
+                TuneSolid(dict, "YomoriGlassBorderBrush", borderAlpha, 0xFF, 0xFF, 0xFF);
+                TuneSolid(dict, "YomoriGlassSpecularBrush", specAlpha, 0xFF, 0xFF, 0xFF);
+                TuneSolid(dict, "YomoriGlassTrayBrush", trayAlpha, 0x08, 0x0B, 0x12);
+                TuneSolid(dict, "YomoriTaskCardSelectedTintBrush", 0x2E, 0x4F, 0x8C, 0xFF);
+            }
+            else
+            {
+                TuneAcrylic(dict, "YomoriTaskCardGlassBrush",
+                    Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF),
+                    Color.FromArgb(0xF6, 0xFF, 0xFF, 0xFF),
+                    Lerp(0.90, 0.22, ratio), Lerp(0.88, 0.42, ratio), useFallback);
+                TuneAcrylic(dict, "YomoriSurface1TranslucentBrush",
+                    Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF),
+                    Color.FromArgb(0xF8, 0xFF, 0xFF, 0xFF),
+                    Lerp(0.92, 0.34, ratio), Lerp(0.90, 0.48, ratio), useFallback);
+                TuneAcrylic(dict, "YomoriGlassHudBrush",
+                    Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF),
+                    Color.FromArgb(0xF6, 0xFF, 0xFF, 0xFF),
+                    Lerp(0.90, 0.30, ratio), Lerp(0.88, 0.46, ratio), useFallback);
+                TuneAcrylic(dict, "YomoriGlassChipBrush",
+                    Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF),
+                    Color.FromArgb(0xF2, 0xFF, 0xFF, 0xFF),
+                    Lerp(0.88, 0.26, ratio), Lerp(0.86, 0.42, ratio), useFallback);
+
+                var veilAlpha = useFallback ? (byte)0xEC : LerpByte(0xE0, 0x42, ratio);
+                var borderAlpha = useFallback ? (byte)0x1A : LerpByte(0x1C, 0x38, ratio);
+                var specAlpha = useFallback ? (byte)0x30 : LerpByte(0x48, 0xB8, ratio);
+                var trayAlpha = useFallback ? (byte)0x98 : LerpByte(0x64, 0x28, ratio);
+
+                TuneSolid(dict, "YomoriSubpageVeilBrush", veilAlpha, 0xF3, 0xF7, 0xFC);
+                TuneSolid(dict, "YomoriGlassBorderBrush", borderAlpha, 0x0F, 0x17, 0x2A);
+                TuneSolid(dict, "YomoriGlassSpecularBrush", specAlpha, 0xFF, 0xFF, 0xFF);
+                TuneSolid(dict, "YomoriGlassTrayBrush", trayAlpha, 0xFF, 0xFF, 0xFF);
+                TuneSolid(dict, "YomoriTaskCardSelectedTintBrush", 0x1F, 0x25, 0x63, 0xEB);
+            }
+        }
+
+        // 同步更新 MergedDictionaries 内的 Dark/Light 主题字典与顶层动态字典，确保 ThemeResource 实时响应
+        ApplyGlassToDict(resources, dark, t, fallbackOnly);
+        foreach (var md in resources.MergedDictionaries)
+        {
+            ApplyGlassToDict(md, dark, t, fallbackOnly);
+            if (md.ThemeDictionaries.TryGetValue("Dark", out var darkObj) && darkObj is ResourceDictionary darkDict)
+            {
+                ApplyGlassToDict(darkDict, isDark: true, t, fallbackOnly);
+            }
+            if (md.ThemeDictionaries.TryGetValue("Light", out var lightObj) && lightObj is ResourceDictionary lightDict)
+            {
+                ApplyGlassToDict(lightDict, isDark: false, t, fallbackOnly);
+            }
+        }
 
         static void SetBrush(ResourceDictionary dict, string key, byte a, byte r, byte g, byte b)
         {
@@ -3069,11 +3207,6 @@ public sealed partial class MainWindow : Window
             SetBrush(resources, "YomoriNavBrush", 0x3D, 0x09, 0x0C, 0x12);
             SetBrush(resources, "YomoriPageBrush", 0x00, 0x00, 0x00, 0x00);
             SetBrush(resources, "YomoriSurface1Brush", 0xFF, 0x16, 0x1A, 0x24);
-            SetBrush(resources, "YomoriSurface1TranslucentBrush", 0xB8, 0x13, 0x17, 0x22);
-            SetBrush(resources, "YomoriGlassHudBrush", 0xBD, 0x0D, 0x11, 0x1A);
-            SetBrush(resources, "YomoriGlassChipBrush", 0xA6, 0x0F, 0x14, 0x20);
-            SetBrush(resources, "YomoriGlassBorderBrush", 0x2E, 0xFF, 0xFF, 0xFF);
-            SetBrush(resources, "YomoriSubpageVeilBrush", 0xCF, 0x0A, 0x0D, 0x14);
             SetBrush(resources, "YomoriSurface2Brush", 0xCC, 0x1D, 0x23, 0x31);
             SetBrush(resources, "YomoriSurface3Brush", 0xD9, 0x27, 0x2F, 0x40);
             SetBrush(resources, "YomoriSemanticBorderBrush", 0x24, 0xFF, 0xFF, 0xFF);
@@ -3101,11 +3234,6 @@ public sealed partial class MainWindow : Window
             SetBrush(resources, "YomoriNavBrush", 0x66, 0xF1, 0xF5, 0xFB);
             SetBrush(resources, "YomoriPageBrush", 0x00, 0xFF, 0xFF, 0xFF);
             SetBrush(resources, "YomoriSurface1Brush", 0xFF, 0xFF, 0xFF, 0xFF);
-            SetBrush(resources, "YomoriSurface1TranslucentBrush", 0xDB, 0xFF, 0xFF, 0xFF);
-            SetBrush(resources, "YomoriGlassHudBrush", 0xE3, 0xFF, 0xFF, 0xFF);
-            SetBrush(resources, "YomoriGlassChipBrush", 0xD4, 0xFF, 0xFF, 0xFF);
-            SetBrush(resources, "YomoriGlassBorderBrush", 0x24, 0x0F, 0x17, 0x2A);
-            SetBrush(resources, "YomoriSubpageVeilBrush", 0xE0, 0xF3, 0xF7, 0xFC);
             SetBrush(resources, "YomoriSurface2Brush", 0xD9, 0xEF, 0xF4, 0xFB);
             SetBrush(resources, "YomoriSurface3Brush", 0xE6, 0xE2, 0xEA, 0xF5);
             SetBrush(resources, "YomoriSemanticBorderBrush", 0x1A, 0x0F, 0x17, 0x2A);

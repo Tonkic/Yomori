@@ -1515,6 +1515,9 @@ public sealed class MainViewModel : ObservableObject
         return false;
     }
 
+    /// <summary>每次配置成功写入 config.json 后触发（供任务页/通道页刷新「已保存」状态指示）。</summary>
+    public event Action? ConfigSaved;
+
     private bool SaveConfigNow(bool announce)
     {
         if (_applyingConfig)
@@ -1547,6 +1550,8 @@ public sealed class MainViewModel : ObservableObject
             {
                 RefreshScopeTasks();
             }
+
+            ConfigSaved?.Invoke();
             return true;
         }
         catch (Exception ex)
@@ -1775,7 +1780,26 @@ public sealed class MainViewModel : ObservableObject
         channel.PropertyChanged += OnNestedConfigChangedForAutoSave;
     }
 
-    private void OnTaskChangedForAutoSave(object? sender, PropertyChangedEventArgs e) => ScheduleAutoSave();
+    private void OnTaskChangedForAutoSave(object? sender, PropertyChangedEventArgs e)
+    {
+        // 排除纯界面瞬态字段（选中高亮 / 运行徽章 / 子任务折叠 / 通道显示名），避免切行或切页空转写盘
+        switch (e.PropertyName)
+        {
+            case nameof(TaskConfig.IsSelected):
+            case nameof(TaskConfig.IsCurrent):
+            case nameof(TaskConfig.IsSubtaskExpanded):
+            case nameof(TaskConfig.StatusTone):
+            case nameof(TaskConfig.BadgeText):
+            case nameof(TaskConfig.TogglePending):
+            case nameof(TaskConfig.ChannelDisplay):
+            case nameof(TaskConfig.ScopeOrder):
+            case nameof(TaskConfig.ScopeOrderText):
+            case nameof(TaskConfig.AccessibleName):
+                return;
+        }
+
+        ScheduleAutoSave();
+    }
 
     private void OnNestedConfigChangedForAutoSave(object? sender, PropertyChangedEventArgs e) => ScheduleAutoSave();
 
@@ -3707,6 +3731,10 @@ public sealed class MainViewModel : ObservableObject
                 OnPropertyChanged(nameof(ScopeOwnerText));
                 OnPropertyChanged(nameof(CanAddTaskToScope));
                 RefreshScopeTasks();
+                if (SelectedTask is null || !ScopeTasks.Contains(SelectedTask))
+                {
+                    SelectedTask = ScopeTasks.FirstOrDefault();
+                }
             }
         }
     }
@@ -4030,7 +4058,7 @@ public sealed class MainViewModel : ObservableObject
             : RdpResolutions.ToValue(_selectedChannel.DesktopWidth, _selectedChannel.DesktopHeight);
         set
         {
-            if (_selectedChannel is null)
+            if (_selectedChannel is null || string.IsNullOrWhiteSpace(value))
             {
                 return;
             }

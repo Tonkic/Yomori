@@ -292,13 +292,24 @@
                 </StackPanel>
             </Border>
 
-            <!-- 右侧：避开系统最小化/最大化/关闭区（预留 146px），悬浮换壁纸、实时态势胶囊与通知铃铛 -->
+            <!-- 右侧：避开系统最小化/最大化/关闭区（预留 146px），悬浮毛玻璃调节、换壁纸、实时态势胶囊与通知铃铛 -->
             <StackPanel x:Name="HeaderRightCluster"
                         Orientation="Horizontal"
                         Spacing="8"
                         HorizontalAlignment="Right"
                         VerticalAlignment="Center"
                         Margin="0,0,146,0">
+
+                <!-- 全局毛玻璃效果调节按钮（任意页面一键拖动调节亚克力通透度） -->
+                <Button x:Name="WindowGlassButton"
+                        Width="32" Height="32" Padding="0" CornerRadius="16"
+                        Background="{ThemeResource YomoriGlassChipBrush}"
+                        BorderBrush="{ThemeResource YomoriGlassBorderBrush}"
+                        BorderThickness="1"
+                        AutomationProperties.Name="调节毛玻璃效果"
+                        ToolTipService.ToolTip="调节卡片毛玻璃效果（0%–100%）">
+                    <FontIcon Glyph="&#xE790;" FontSize="12.5" Foreground="{ThemeResource YomoriTextPrimaryBrush}" />
+                </Button>
 
                 <!-- 换壁纸按钮（左键立即随机换图，右键可固定/打开图库/恢复随机） -->
                 <Button x:Name="WindowShuffleWallpaperButton"

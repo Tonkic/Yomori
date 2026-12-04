@@ -32,11 +32,31 @@
             <SolidColorBrush x:Key="YomoriNavBrush" Color="#3D090C12" />
             <SolidColorBrush x:Key="YomoriPageBrush" Color="#00000000" />
             <SolidColorBrush x:Key="YomoriSurface1Brush" Color="#FF161A24" />
-            <SolidColorBrush x:Key="YomoriSurface1TranslucentBrush" Color="#B8131722" />
-            <SolidColorBrush x:Key="YomoriGlassHudBrush" Color="#BD0D111A" />
-            <SolidColorBrush x:Key="YomoriGlassChipBrush" Color="#A60F1420" />
-            <SolidColorBrush x:Key="YomoriGlassBorderBrush" Color="#2EFFFFFF" />
-            <SolidColorBrush x:Key="YomoriSubpageVeilBrush" Color="#CF0A0D14" />
+            <AcrylicBrush x:Key="YomoriSurface1TranslucentBrush"
+                          TintColor="#FF121723"
+                          TintOpacity="0.45"
+                          TintLuminosityOpacity="0.53"
+                          FallbackColor="#E0151A25" />
+            <AcrylicBrush x:Key="YomoriTaskCardGlassBrush"
+                          TintColor="#FF161D2E"
+                          TintOpacity="0.36"
+                          TintLuminosityOpacity="0.45"
+                          FallbackColor="#DC192132" />
+            <AcrylicBrush x:Key="YomoriGlassHudBrush"
+                          TintColor="#FF0E131E"
+                          TintOpacity="0.42"
+                          TintLuminosityOpacity="0.50"
+                          FallbackColor="#DE0F1420" />
+            <AcrylicBrush x:Key="YomoriGlassChipBrush"
+                          TintColor="#FF111726"
+                          TintOpacity="0.38"
+                          TintLuminosityOpacity="0.46"
+                          FallbackColor="#D6121826" />
+            <SolidColorBrush x:Key="YomoriGlassTrayBrush" Color="#24080B12" />
+            <SolidColorBrush x:Key="YomoriGlassSpecularBrush" Color="#4CFFFFFF" />
+            <SolidColorBrush x:Key="YomoriTaskCardSelectedTintBrush" Color="#2E4F8CFF" />
+            <SolidColorBrush x:Key="YomoriGlassBorderBrush" Color="#3EFFFFFF" />
+            <SolidColorBrush x:Key="YomoriSubpageVeilBrush" Color="#65080B12" />
             <SolidColorBrush x:Key="YomoriSurface2Brush" Color="#CC1D2331" />
             <SolidColorBrush x:Key="YomoriSurface3Brush" Color="#D9272F40" />
             <SolidColorBrush x:Key="YomoriSemanticBorderBrush" Color="#24FFFFFF" />
@@ -90,11 +110,31 @@
             <SolidColorBrush x:Key="YomoriNavBrush" Color="#66F1F5FB" />
             <SolidColorBrush x:Key="YomoriPageBrush" Color="#00FFFFFF" />
             <SolidColorBrush x:Key="YomoriSurface1Brush" Color="#FFFFFFFF" />
-            <SolidColorBrush x:Key="YomoriSurface1TranslucentBrush" Color="#DBFFFFFF" />
-            <SolidColorBrush x:Key="YomoriGlassHudBrush" Color="#E3FFFFFF" />
-            <SolidColorBrush x:Key="YomoriGlassChipBrush" Color="#D4FFFFFF" />
-            <SolidColorBrush x:Key="YomoriGlassBorderBrush" Color="#240F172A" />
-            <SolidColorBrush x:Key="YomoriSubpageVeilBrush" Color="#E0F3F7FC" />
+            <AcrylicBrush x:Key="YomoriSurface1TranslucentBrush"
+                          TintColor="#FFFFFFFF"
+                          TintOpacity="0.50"
+                          TintLuminosityOpacity="0.60"
+                          FallbackColor="#EBFFFFFF" />
+            <AcrylicBrush x:Key="YomoriTaskCardGlassBrush"
+                          TintColor="#FFFFFFFF"
+                          TintOpacity="0.41"
+                          TintLuminosityOpacity="0.55"
+                          FallbackColor="#E6FFFFFF" />
+            <AcrylicBrush x:Key="YomoriGlassHudBrush"
+                          TintColor="#FFFFFFFF"
+                          TintOpacity="0.46"
+                          TintLuminosityOpacity="0.58"
+                          FallbackColor="#ECFFFFFF" />
+            <AcrylicBrush x:Key="YomoriGlassChipBrush"
+                          TintColor="#FFFFFFFF"
+                          TintOpacity="0.42"
+                          TintLuminosityOpacity="0.55"
+                          FallbackColor="#E6FFFFFF" />
+            <SolidColorBrush x:Key="YomoriGlassTrayBrush" Color="#38FFFFFF" />
+            <SolidColorBrush x:Key="YomoriGlassSpecularBrush" Color="#96FFFFFF" />
+            <SolidColorBrush x:Key="YomoriTaskCardSelectedTintBrush" Color="#1F2563EB" />
+            <SolidColorBrush x:Key="YomoriGlassBorderBrush" Color="#2C0F172A" />
+            <SolidColorBrush x:Key="YomoriSubpageVeilBrush" Color="#72F3F7FC" />
             <SolidColorBrush x:Key="YomoriSurface2Brush" Color="#D9EFF4FB" />
             <SolidColorBrush x:Key="YomoriSurface3Brush" Color="#E6E2EAF5" />
             <SolidColorBrush x:Key="YomoriSemanticBorderBrush" Color="#1A0F172A" />
@@ -140,16 +180,36 @@
     <SolidColorBrush x:Key="YomoriDangerBrush" Color="{StaticResource YomoriDanger}" />
     <SolidColorBrush x:Key="YomoriDangerDeepBrush" Color="{StaticResource YomoriDangerDeep}" />
 
-    <!-- 顶层同名动态画刷（供 C# 代码安全索引，由 MainWindow.ApplyBackdrop 随主题同步） -->
+    <!-- 顶层同名动态画刷（供 C# 代码安全索引，由 MainWindow.ApplyBackdrop 随主题与毛玻璃滑块实时同步） -->
     <SolidColorBrush x:Key="YomoriWindowBrush" Color="#FF0B0E14" />
     <SolidColorBrush x:Key="YomoriNavBrush" Color="#3D090C12" />
     <SolidColorBrush x:Key="YomoriPageBrush" Color="#00000000" />
     <SolidColorBrush x:Key="YomoriSurface1Brush" Color="#FF161A24" />
-    <SolidColorBrush x:Key="YomoriSurface1TranslucentBrush" Color="#B8131722" />
-    <SolidColorBrush x:Key="YomoriGlassHudBrush" Color="#BD0D111A" />
-    <SolidColorBrush x:Key="YomoriGlassChipBrush" Color="#A60F1420" />
-    <SolidColorBrush x:Key="YomoriGlassBorderBrush" Color="#2EFFFFFF" />
-    <SolidColorBrush x:Key="YomoriSubpageVeilBrush" Color="#CF0A0D14" />
+    <AcrylicBrush x:Key="YomoriSurface1TranslucentBrush"
+                  TintColor="#FF121723"
+                  TintOpacity="0.45"
+                  TintLuminosityOpacity="0.53"
+                  FallbackColor="#E0151A25" />
+    <AcrylicBrush x:Key="YomoriTaskCardGlassBrush"
+                  TintColor="#FF161D2E"
+                  TintOpacity="0.36"
+                  TintLuminosityOpacity="0.45"
+                  FallbackColor="#DC192132" />
+    <AcrylicBrush x:Key="YomoriGlassHudBrush"
+                  TintColor="#FF0E131E"
+                  TintOpacity="0.42"
+                  TintLuminosityOpacity="0.50"
+                  FallbackColor="#DE0F1420" />
+    <AcrylicBrush x:Key="YomoriGlassChipBrush"
+                  TintColor="#FF111726"
+                  TintOpacity="0.38"
+                  TintLuminosityOpacity="0.46"
+                  FallbackColor="#D6121826" />
+    <SolidColorBrush x:Key="YomoriGlassTrayBrush" Color="#24080B12" />
+    <SolidColorBrush x:Key="YomoriGlassSpecularBrush" Color="#4CFFFFFF" />
+    <SolidColorBrush x:Key="YomoriTaskCardSelectedTintBrush" Color="#2E4F8CFF" />
+    <SolidColorBrush x:Key="YomoriGlassBorderBrush" Color="#3EFFFFFF" />
+    <SolidColorBrush x:Key="YomoriSubpageVeilBrush" Color="#65080B12" />
     <SolidColorBrush x:Key="YomoriSurface2Brush" Color="#CC1D2331" />
     <SolidColorBrush x:Key="YomoriSurface3Brush" Color="#D9272F40" />
     <SolidColorBrush x:Key="YomoriSemanticBorderBrush" Color="#24FFFFFF" />

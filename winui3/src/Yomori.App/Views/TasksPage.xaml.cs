@@ -11,6 +11,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
+using Microsoft.UI.Xaml.Navigation;
 using Yomori.Helpers;
 using Yomori.Models;
 using Yomori.Services;
@@ -28,6 +29,7 @@ namespace Yomori.Views;
 public sealed partial class TasksPage : Page
 {
     private bool _syncing;
+    private bool _isPageLoaded;
     private bool _syncingExpander;
     private TaskConfig? _expanderTask;
     private readonly Dictionary<TaskConfig, DetailExpandState> _expanderMemory = new();
@@ -36,16 +38,10 @@ public sealed partial class TasksPage : Page
 
     /// <summary>
     /// VM.PropertyChanged 的处理器 —— **必须是具名字段并在 Unloaded 里退订**。
-    ///
-    /// ⚠️ 这里以前是 `VM.PropertyChanged += (_, args) => {...}` 匿名 lambda：无法退订。
-    /// 而 VM 是全局单例、活到进程结束，页面每次导航都新建（MainWindow 用
-    /// <c>ContentFrame.Navigate</c>，不做缓存），于是**每进一次任务页就多一个订阅者**，
-    /// 旧的全都还活着。导入配置时 <c>Tasks.Clear()</c> + 逐个 Add + 多次 RefreshScopeTasks()
-    /// 会广播给所有累积的僵尸订阅者，每个都去碰一个早已离开可视树、甚至已被
-    /// Frame 换掉的 ListView —— 轻则抛 WinRT 异常（Message 常为空串，日志里只留
-    /// 一句「导入配置失败：」），重则把 UI 线程拖进死循环。
     /// </summary>
     private readonly PropertyChangedEventHandler _vmPropertyChanged;
+    private readonly Action _onConfigSaved;
+    private readonly Action<int> _onGlassLevelChanged;
 
     public TasksPage()
     {
@@ -58,26 +54,22 @@ public sealed partial class TasksPage : Page
         WaitTimingBox.ItemsSource = VM.WaitTimingItems;
         PostTaskActionBox.ItemsSource = VM.PostTaskActionItems;
 
+        TasksGlassButton.Flyout = GlassEffectSettings.CreateTuningFlyout();
+        UpdateGlassButtonBadge(GlassEffectSettings.Level);
+
         _vmPropertyChanged = OnViewModelPropertyChanged;
-        VM.PropertyChanged += _vmPropertyChanged;
-        VM.StopNoticeRequested += OnStopNoticeRequested;
-        VM.StopFallbackRequested += OnStopFallbackRequested;
+        _onConfigSaved = OnViewModelConfigSaved;
+        _onGlassLevelChanged = UpdateGlassButtonBadge;
 
         // WinUI 3 没有 TextBox.TextChangedEvent / UIElement.LostFocusEvent 这种
         // 静态 RoutedEvent 标识符，不能走 AddHandler；改为 Loaded 时遍历子树挂普通事件。
         FormHost.Loaded += (_, _) => WireDetailDirtyTracking();
 
         // 捕获挂在 TaskList 上，移动/松开/捕获丢失都在这一层接：
-        // handledEventsToo 是保险（万一 ListViewItem 先抢了指针并标了 Handled，
-        // 事件仍会冒泡上来）；三个处理函数对「没在拖」是空转，重复触发无害。
         TaskList.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnTaskGripPointerMoved), true);
         TaskList.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(OnTaskGripPointerReleased), true);
         TaskList.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(OnDragCaptureLost), true);
 
-        // 页面离开可视树就退订。Frame 可能缓存页面，所以 Loaded 时要重新挂上，
-        // 否则从别的页返回时选中态再也不跟着 VM 走。
-        // 退订后再挂是幂等的（同一 handler 挂两次也会被去重），这里仍写成
-        // 「先 - 再 +」是为了让「任何时候最多只有一个订阅」的意图显式。
         Loaded += (_, _) =>
         {
             VM.PropertyChanged -= _vmPropertyChanged;
@@ -86,18 +78,222 @@ public sealed partial class TasksPage : Page
             VM.StopNoticeRequested += OnStopNoticeRequested;
             VM.StopFallbackRequested -= OnStopFallbackRequested;
             VM.StopFallbackRequested += OnStopFallbackRequested;
+            VM.ConfigSaved -= _onConfigSaved;
+            VM.ConfigSaved += _onConfigSaved;
+            GlassEffectSettings.LevelChanged -= _onGlassLevelChanged;
+            GlassEffectSettings.LevelChanged += _onGlassLevelChanged;
+            UpdateGlassButtonBadge(GlassEffectSettings.Level);
+
+            // 确保 x:Bind 的 ScopeList.ItemsSource / TaskList.ItemsSource 已绑定完成再对齐选中项，
+            // 杜绝构造期 ItemsSource 为 null 导致切页返回后通道与任务选中态被重置。
+            Bindings.Update();
+            if (VM.SelectedScope is null && VM.ChannelScopes.Count > 0)
+            {
+                VM.SelectedScope = VM.ChannelScopes[0];
+            }
+            if ((VM.SelectedTask is null || !VM.ScopeTasks.Contains(VM.SelectedTask)) && VM.ScopeTasks.Count > 0)
+            {
+                VM.SelectedTask = VM.ScopeTasks[0];
+            }
+
+            SyncScopeSelection();
+            SyncTaskSelection();
+            SyncForm();
+            SyncRunFocus();
+            _isPageLoaded = true;
         };
         Unloaded += (_, _) =>
         {
+            CommitAndDetachBeforeUnload();
             VM.PropertyChanged -= _vmPropertyChanged;
             VM.StopNoticeRequested -= OnStopNoticeRequested;
             VM.StopFallbackRequested -= OnStopFallbackRequested;
+            VM.ConfigSaved -= _onConfigSaved;
+            GlassEffectSettings.LevelChanged -= _onGlassLevelChanged;
         };
+    }
 
-        SyncScopeSelection();
-        SyncTaskSelection();
-        SyncForm();
-        SyncRunFocus();
+    protected override void OnNavigatedFrom(NavigationEventArgs e)
+    {
+        CommitAndDetachBeforeUnload();
+        base.OnNavigatedFrom(e);
+    }
+
+    private void UpdateGlassButtonBadge(int level)
+    {
+        if (!DispatcherQueue.HasThreadAccess)
+        {
+            DispatcherQueue.TryEnqueue(() => UpdateGlassButtonBadge(level));
+            return;
+        }
+
+        if (TasksGlassBadgeText is not null)
+        {
+            TasksGlassBadgeText.Text = level <= 0 ? "毛玻璃 关" : $"毛玻璃 {level}%";
+        }
+    }
+
+    private void OnViewModelConfigSaved()
+    {
+        if (!DispatcherQueue.HasThreadAccess)
+        {
+            DispatcherQueue.TryEnqueue(OnViewModelConfigSaved);
+            return;
+        }
+
+        if (SaveStatusText is not null)
+        {
+            SaveStatusText.Text = $"✓ 已保存 {DateTime.Now:HH:mm:ss}";
+            if (ThemeBrush("YomoriSuccessBrush") is { } okBrush)
+            {
+                SaveStatusText.Foreground = okBrush;
+            }
+        }
+    }
+
+    private void OnManualSaveClicked(object sender, RoutedEventArgs e)
+    {
+        CommitPendingFormEdits();
+        VM.SaveConfig();
+        OnViewModelConfigSaved();
+    }
+
+    /// <summary>
+    /// 切页离开或手动保存前提交所有尚未失焦的文本框 / 数字框 / 子任务草稿，并立即落盘。
+    /// </summary>
+    public void CommitAndFlushBeforeLeaving()
+    {
+        CommitPendingFormEdits();
+        FlushScopeToggles();
+        FlushPendingTaskTogglesSync();
+        VM.FlushAutoSave();
+    }
+
+    private void CommitAndDetachBeforeUnload()
+    {
+        CommitAndFlushBeforeLeaving();
+        _isPageLoaded = false;
+        _syncing = true;
+        try
+        {
+            // 先断开详情容器的 DataContext，防止页面卸载时 ComboBox / TextBox 清空子项把 null 回写进 TaskConfig
+            if (FormHost is not null)
+            {
+                FormHost.DataContext = null;
+            }
+            if (SubtaskFormHost is not null)
+            {
+                SubtaskFormHost.DataContext = null;
+            }
+        }
+        finally
+        {
+            _syncing = false;
+        }
+    }
+
+    private void CommitPendingFormEdits()
+    {
+        if (!_isPageLoaded)
+        {
+            return;
+        }
+
+        if (FormHost is not null && FormHost.DataContext is TaskConfig task)
+        {
+            foreach (var box in FindDescendants<TextBox>(FormHost))
+            {
+                // 跳过 NumberBox 内部的输入子控件，NumberBox 走下方专用数值解析提交
+                if (IsInsideNumberBox(box))
+                {
+                    continue;
+                }
+                box.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
+            }
+
+            if (task.IsWaitTask)
+            {
+                CommitNumberBoxText(WaitSecondsBox, v => task.WaitSeconds = (int)Math.Clamp(v, 0, 3600));
+            }
+            else if (task.IsScriptTask)
+            {
+                CommitNumberBoxText(TimeoutBox, v => task.TimeoutMinutes = (int)Math.Max(0, Math.Round(v)));
+                CommitNumberBoxText(ConfirmEnterBox, v => task.ConfirmEnterDelaySeconds = (int)Math.Max(0, Math.Round(v)));
+            }
+        }
+
+        if (_editingSubtaskDraft is not null && _editingSubtaskParent is not null && SubtaskFormHost is not null)
+        {
+            foreach (var box in FindDescendants<TextBox>(SubtaskFormHost))
+            {
+                if (IsInsideNumberBox(box))
+                {
+                    continue;
+                }
+                box.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
+            }
+            CommitNumberBoxText(SubtaskDelayBox, v => _editingSubtaskDraft.DelaySeconds = (int)Math.Clamp(Math.Round(v), 0, 3600));
+            CommitSubtaskEditor();
+        }
+    }
+
+    private static bool IsInsideNumberBox(DependencyObject element)
+    {
+        var current = VisualTreeHelper.GetParent(element);
+        while (current is not null)
+        {
+            if (current is NumberBox)
+            {
+                return true;
+            }
+            current = VisualTreeHelper.GetParent(current);
+        }
+        return false;
+    }
+
+    private static void CommitNumberBoxText(NumberBox? numberBox, Action<double> apply)
+    {
+        if (numberBox is null)
+        {
+            return;
+        }
+
+        var inner = FindFirstTextBox(numberBox);
+        if (inner is not null && !string.IsNullOrWhiteSpace(inner.Text) &&
+            double.TryParse(inner.Text.Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.CurrentCulture, out var parsed) &&
+            !double.IsNaN(parsed))
+        {
+            numberBox.Value = parsed;
+            apply(parsed);
+        }
+        else if (!double.IsNaN(numberBox.Value))
+        {
+            apply(numberBox.Value);
+        }
+    }
+
+    private void FlushPendingTaskTogglesSync()
+    {
+        if (_pendingTaskToggles.Count == 0)
+        {
+            return;
+        }
+
+        var batch = _pendingTaskToggles.ToArray();
+        _pendingTaskToggles.Clear();
+        _taskToggleFlushQueued = false;
+
+        if (VM.IsRunning)
+        {
+            return;
+        }
+
+        foreach (var (task, requested) in batch)
+        {
+            task.Enabled = requested;
+            task.TogglePending = false;
+        }
+        VM.SaveConfig();
     }
 
     private void OnViewModelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
@@ -166,11 +362,12 @@ public sealed partial class TasksPage : Page
 
     private void OnScopeSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_syncing || ScopeList.SelectedItem is not ChannelScope scope)
+        if (_syncing || !_isPageLoaded || ScopeList.SelectedItem is not ChannelScope scope)
         {
             return;
         }
 
+        CommitPendingFormEdits();
         VM.SelectedScope = scope;
 
         // 切通道后默认看这条通道的第一个任务 —— 沿用上一条通道的选中项会指向别的通道，看着像串台
@@ -193,11 +390,7 @@ public sealed partial class TasksPage : Page
     /// </summary>
     private void OnScopeEnabledToggled(object sender, RoutedEventArgs e)
     {
-        // ⚠️ 必须读控件自己的 IsOn，不能读 scope.Enabled —— Toggled 早于 TwoWay 绑定回写，
-        //    这时 scope.Enabled 还是**旧值**。读旧值的症状：把开关拨到"开"，配置却仍是停用，
-        //    行上还挂着「通道已停用 —— 本轮不会下发」（2026-10-24 用户实测就是这个）。
-        //    读控件的值在事件里读、延后只用，才两头都不出错。
-        if (sender is not ToggleSwitch toggle || toggle.DataContext is not ChannelScope scope)
+        if (!_isPageLoaded || sender is not ToggleSwitch toggle || toggle.DataContext is not ChannelScope scope)
         {
             return;
         }
@@ -387,13 +580,17 @@ public sealed partial class TasksPage : Page
 
     private void EndSubtaskEdit()
     {
+        if (_editingSubtaskParent is not null && _editingSubtaskDraft is not null)
+        {
+            CommitSubtaskEditor();
+        }
         _editingSubtaskParent = null;
         _editingSubtaskDraft = null;
         _editingSubtaskIndex = -1;
         SubtaskFormHost.DataContext = null;
         SubtaskFormHost.Visibility = Visibility.Collapsed;
         BreadcrumbBar.Visibility = Visibility.Collapsed;
-        DetailTitle.Text = "任务详情";
+        DetailTitle.Text = "参数配置";
         SyncForm();
         PlayDetailTransition();
     }
@@ -489,7 +686,8 @@ public sealed partial class TasksPage : Page
 
     private void OnSubtaskEnabledToggled(object sender, RoutedEventArgs e)
     {
-        if (_syncingSubtaskToggle
+        if (!_isPageLoaded
+            || _syncingSubtaskToggle
             || sender is not ToggleSwitch toggle
             || toggle.DataContext is not SubtaskConfig step)
         {
@@ -555,6 +753,17 @@ public sealed partial class TasksPage : Page
 
     private void OnTasksPageKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        var ctrlDown = Microsoft.UI.Input.InputKeyboardSource
+            .GetKeyStateForCurrentThread(Windows.System.VirtualKey.Control)
+            .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+
+        if (ctrlDown && e.Key == Windows.System.VirtualKey.S)
+        {
+            OnManualSaveClicked(sender, new RoutedEventArgs());
+            e.Handled = true;
+            return;
+        }
+
         var focused = FocusManager.GetFocusedElement() as DependencyObject;
         var textEntry = focused is TextBox or NumberBox or ComboBox or PasswordBox or AutoSuggestBox;
 
@@ -736,7 +945,8 @@ public sealed partial class TasksPage : Page
 
     private void OnTaskEnabledToggled(object sender, RoutedEventArgs e)
     {
-        if (_syncingTaskToggle
+        if (!_isPageLoaded
+            || _syncingTaskToggle
             || sender is not ToggleSwitch toggle
             || toggle.DataContext is not TaskConfig task)
         {
@@ -1983,11 +2193,12 @@ public sealed partial class TasksPage : Page
 
     private void OnSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_syncing)
+        if (_syncing || !_isPageLoaded)
         {
             return;
         }
 
+        CommitPendingFormEdits();
         // 换选中项即离开子任务编辑态（同一个父任务下也退出，避免表单串台）。
         ClearSubtaskEditState();
         VM.SelectedTask = TaskList.SelectedItem as TaskConfig;
@@ -2038,6 +2249,10 @@ public sealed partial class TasksPage : Page
 
     private void ClearSubtaskEditState()
     {
+        if (_editingSubtaskParent is not null && _editingSubtaskDraft is not null)
+        {
+            CommitSubtaskEditor();
+        }
         _editingSubtaskParent = null;
         _editingSubtaskDraft = null;
         _editingSubtaskIndex = -1;
@@ -2046,7 +2261,7 @@ public sealed partial class TasksPage : Page
             SubtaskFormHost.DataContext = null;
             SubtaskFormHost.Visibility = Visibility.Collapsed;
             BreadcrumbBar.Visibility = Visibility.Collapsed;
-            DetailTitle.Text = "任务详情";
+            DetailTitle.Text = "参数配置";
         }
     }
 
@@ -2607,6 +2822,8 @@ public sealed partial class TasksPage : Page
             ConfirmEnterBox.Value = task.ConfirmEnterDelaySeconds;
             SelectByKey(TimeoutActionBox, task.TimeoutAction);
             SelectByKey(WaitModeBox, task.WaitMode);
+            SelectByTag(ExternalLogViewBox, ExternalLogViews.Normalize(task.ExternalLogView));
+            SelectByTag(ExternalLogEncodingBox, ExternalLogEncodings.Normalize(task.ExternalLogEncoding));
             ApplyExpanderMemory(task);
             UpdateTimeoutHint(task.TimeoutAction);
             UpdatePathValidation(task, focusOnMissing: true);
@@ -2664,7 +2881,7 @@ public sealed partial class TasksPage : Page
 
     private void OnWaitSecondsChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
     {
-        if (_syncing || VM.SelectedTask is not TaskConfig task || double.IsNaN(args.NewValue))
+        if (_syncing || !_isPageLoaded || VM.SelectedTask is not TaskConfig task || double.IsNaN(args.NewValue))
         {
             return;
         }
@@ -2675,6 +2892,7 @@ public sealed partial class TasksPage : Page
     private void OnWaitTimingChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_syncing
+            || !_isPageLoaded
             || VM.SelectedTask is not TaskConfig task
             || WaitTimingBox.SelectedValue is not string key
             || string.Equals(task.WaitTiming, key, StringComparison.Ordinal))
@@ -2688,6 +2906,7 @@ public sealed partial class TasksPage : Page
     private void OnPostTaskActionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_syncing
+            || !_isPageLoaded
             || VM.SelectedTask is not TaskConfig task
             || PostTaskActionBox.SelectedValue is not string key
             || string.Equals(task.PostTaskAction, key, StringComparison.Ordinal))
@@ -2697,6 +2916,32 @@ public sealed partial class TasksPage : Page
 
         task.PostTaskAction = key;
     }
+
+    private static void SelectByTag(ComboBox? box, string tag)
+    {
+        if (box is null)
+        {
+            return;
+        }
+
+        for (var i = 0; i < box.Items.Count; i++)
+        {
+            if (box.Items[i] is ComboBoxItem { Tag: string itemTag } &&
+                string.Equals(itemTag, tag, StringComparison.Ordinal))
+            {
+                box.SelectedIndex = i;
+                return;
+            }
+        }
+
+        if (box.Items.Count > 0)
+        {
+            box.SelectedIndex = 0;
+        }
+    }
+
+    private static string? SelectedTag(SelectionChangedEventArgs e) =>
+        e.AddedItems.Count > 0 && e.AddedItems[0] is ComboBoxItem { Tag: string tag } ? tag : null;
 
     private static void SelectByKey(ComboBox box, string key)
     {
@@ -2732,7 +2977,7 @@ public sealed partial class TasksPage : Page
 
     private void OnTimeoutChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
     {
-        if (_syncing || VM.SelectedTask is null)
+        if (_syncing || !_isPageLoaded || VM.SelectedTask is null)
         {
             return;
         }
@@ -2742,7 +2987,7 @@ public sealed partial class TasksPage : Page
 
     private void OnConfirmEnterChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
     {
-        if (_syncing || VM.SelectedTask is null)
+        if (_syncing || !_isPageLoaded || VM.SelectedTask is null)
         {
             return;
         }
@@ -2752,7 +2997,7 @@ public sealed partial class TasksPage : Page
 
     private void OnTimeoutActionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_syncing || VM.SelectedTask is null)
+        if (_syncing || !_isPageLoaded || VM.SelectedTask is null)
         {
             return;
         }
@@ -2767,7 +3012,7 @@ public sealed partial class TasksPage : Page
 
     private void OnWaitModeChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_syncing || VM.SelectedTask is null)
+        if (_syncing || !_isPageLoaded || VM.SelectedTask is null)
         {
             return;
         }
@@ -3042,6 +3287,15 @@ public sealed partial class TasksPage : Page
 
             task.ExternalLogPresetId = _argsLogPlan.PresetId;
             task.ExternalLogRev = LaunchPresetStore.Library.Rev;
+            _syncing = true;
+            try
+            {
+                SelectByTag(ExternalLogEncodingBox, ExternalLogEncodings.Normalize(task.ExternalLogEncoding));
+            }
+            finally
+            {
+                _syncing = false;
+            }
         }
         finally
         {
@@ -3058,7 +3312,34 @@ public sealed partial class TasksPage : Page
     /// <summary>用户在路径 / 模式 / 关键字上编辑结束，或在「末尾开始跟踪」上动过。</summary>
     private void OnExternalLogFieldEdited(object sender, RoutedEventArgs e) => MarkExternalLogTouched();
 
-    private void OnExternalLogEncodingChanged(object sender, SelectionChangedEventArgs e) => MarkExternalLogTouched();
+    private void OnExternalLogViewChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncing || !_isPageLoaded || VM.SelectedTask is not { } task)
+        {
+            return;
+        }
+
+        var tag = SelectedTag(e);
+        if (!string.IsNullOrEmpty(tag))
+        {
+            task.ExternalLogView = tag;
+        }
+    }
+
+    private void OnExternalLogEncodingChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncing || !_isPageLoaded || VM.SelectedTask is not { } task)
+        {
+            return;
+        }
+
+        var tag = SelectedTag(e);
+        if (!string.IsNullOrEmpty(tag))
+        {
+            task.ExternalLogEncoding = tag;
+            MarkExternalLogTouched();
+        }
+    }
 
     /// <summary>
     /// 标记「已自定义」——**只在值真的与推荐值不同时才标**。
@@ -3565,5 +3846,176 @@ public sealed partial class TasksPage : Page
         // 选了新脚本 = 候选集可能整个换掉：重新识别、换 ItemsSource、回填文本，
         // 并在参数为空时预填主推项（"选完脚本就能跑"）。
         ReloadArgsForCurrentTask(autoFillPrimary: true);
+    }
+
+    public void OpenGlassFlyoutForPreview()
+    {
+        if (TasksGlassButton?.Flyout is { } flyout)
+        {
+            flyout.ShowAt(TasksGlassButton);
+        }
+    }
+
+    /// <summary>
+    /// 端到端界面自检：在真实 WinUI 可视树中编辑表单（含未失焦 TextBox / NumberBox / ComboBox / 子任务开关），
+    /// 立即跨页导航到设置页与通道页再切回任务页，逐项核验内存控件与磁盘 config.json 完全一致。
+    /// </summary>
+    private static Task DelayOnUiAsync(int milliseconds)
+    {
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var queue = App.MainWindow!.DispatcherQueue;
+        queue.TryEnqueue(() =>
+        {
+            var timer = queue.CreateTimer();
+            timer.Interval = TimeSpan.FromMilliseconds(milliseconds);
+            timer.IsRepeating = false;
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                queue.TryEnqueue(() => tcs.TrySetResult());
+            };
+            timer.Start();
+        });
+        return tcs.Task;
+    }
+
+    internal static async Task<string> RunPersistenceSelfTestAsync()
+    {
+        var vm = App.ViewModel;
+        var win = App.MainWindow!;
+
+        return await RunOnUiThreadAsync(() =>
+        {
+            vm.Navigate("tasks");
+            return true;
+        }).ContinueWith(async _ =>
+        {
+            await DelayOnUiAsync(350);
+            return await RunOnUiThreadAsync(() =>
+            {
+                if (win.CurrentPage is not TasksPage page1)
+                {
+                    return "FAIL: current page is not TasksPage";
+                }
+
+                var task = vm.SelectedTask;
+                if (task is null || !task.IsScriptTask)
+                {
+                    task = vm.AddTaskRelativeToSelection("script");
+                }
+                if (task is null)
+                {
+                    return "FAIL: unable to select or create script task";
+                }
+
+                vm.SelectedTask = task;
+                page1.SyncForm();
+
+                page1.TaskNameBox.Text = "星铁日常验证项";
+                page1.ScriptPathBox.Text = @"C:\Games\March7thAssistant\March7th Assistant.exe";
+                task.UseArgs = true;
+                page1.ArgsBox.Text = "--verify-persist";
+                page1.TimeoutBox.Value = 47;
+                SelectByKey(page1.WaitModeBox, WaitModes.WindowTitle);
+                page1.OnWaitModeChanged(page1.WaitModeBox, new SelectionChangedEventArgs(Array.Empty<object>(), new object[] { new KeyValuePair<string, string>(WaitModes.WindowTitle, "") }));
+                SelectByTag(page1.ExternalLogViewBox, "node");
+                page1.OnExternalLogViewChanged(page1.ExternalLogViewBox, new SelectionChangedEventArgs(Array.Empty<object>(), new object[] { page1.ExternalLogViewBox.Items[1] }));
+                SelectByTag(page1.ExternalLogEncodingBox, "gbk");
+                page1.OnExternalLogEncodingChanged(page1.ExternalLogEncodingBox, new SelectionChangedEventArgs(Array.Empty<object>(), new object[] { page1.ExternalLogEncodingBox.Items[2] }));
+
+                // 展开高级面板并聚焦在未提交的 LostFocus 文本框中，模拟用户打完字不点空白处直接点左侧菜单切页！
+                page1.AdvancedRoot.IsExpanded = true;
+                page1.AdvancedSection.IsExpanded = true;
+                page1.UpdateLayout();
+                page1.WindowKeywordsBox.Focus(FocusState.Programmatic);
+                page1.WindowKeywordsBox.Text = "崩坏：星穹铁道; 绝区零";
+
+                // 添加一条子任务并通过行内开关关闭它（验证 Mode=OneWay 修复后子任务开关落盘）
+                var sub = vm.AddSubtaskToSelectedParent();
+                if (sub is null)
+                {
+                    return "FAIL: AddSubtaskToSelectedParent returned null";
+                }
+                page1.EndSubtaskEdit();
+
+                var subDraft = task.Subtasks.Select(s => s.Clone()).ToList();
+                subDraft[0].Name = "前置点击自检";
+                subDraft[0].DelaySeconds = 15;
+                vm.TrySaveSubtasks(task, subDraft);
+
+                var subToggle = new ToggleSwitch { DataContext = task.Subtasks[0], IsOn = false };
+                page1.OnSubtaskEnabledToggled(subToggle, new RoutedEventArgs());
+
+                var expectedScopeId = vm.SelectedScope?.Id ?? string.Empty;
+
+                // 不按回车、不失焦，立即跨页导航：tasks -> settings -> channel-mgmt -> tasks
+                vm.Navigate("settings");
+                vm.Navigate("channel-mgmt");
+                vm.Navigate("tasks");
+                return "STAGE1_OK|" + expectedScopeId;
+            });
+        }).Unwrap().ContinueWith(async prevTask =>
+        {
+            var stage1 = await prevTask;
+            if (!stage1.StartsWith("STAGE1_OK|", StringComparison.Ordinal))
+            {
+                return stage1;
+            }
+            var expectedScopeId = stage1["STAGE1_OK|".Length..];
+            await DelayOnUiAsync(350);
+            return await RunOnUiThreadAsync(() =>
+            {
+                if (win.CurrentPage is not TasksPage page2)
+                {
+                    return "FAIL: failed to navigate back to TasksPage";
+                }
+
+                if (!string.Equals(vm.SelectedScope?.Id ?? string.Empty, expectedScopeId, StringComparison.Ordinal))
+                {
+                    return $"FAIL: scope reverted ({vm.SelectedScope?.Id} != {expectedScopeId})";
+                }
+                if (vm.SelectedTask?.Name != "星铁日常验证项")
+                {
+                    return $"FAIL: selected task reverted to '{vm.SelectedTask?.Name}'";
+                }
+                if (page2.ArgsBox.Text != "--verify-persist")
+                {
+                    return $"FAIL: ArgsBox reverted to '{page2.ArgsBox.Text}'";
+                }
+                if ((int)Math.Round(page2.TimeoutBox.Value) != 47)
+                {
+                    return $"FAIL: TimeoutBox reverted to '{page2.TimeoutBox.Value}'";
+                }
+                if ((page2.ExternalLogViewBox.SelectedItem as ComboBoxItem)?.Tag as string != "node")
+                {
+                    return $"FAIL: ExternalLogViewBox reverted to '{(page2.ExternalLogViewBox.SelectedItem as ComboBoxItem)?.Tag}'";
+                }
+                if ((page2.ExternalLogEncodingBox.SelectedItem as ComboBoxItem)?.Tag as string != "gbk")
+                {
+                    return $"FAIL: ExternalLogEncodingBox reverted to '{(page2.ExternalLogEncodingBox.SelectedItem as ComboBoxItem)?.Tag}'";
+                }
+
+                var diskCfg = new ConfigManager(Path.Combine(AppPaths.BaseDir, AppPaths.ConfigFileName)).Load();
+                var diskTask = diskCfg.Tasks.FirstOrDefault(t => t.Name == "星铁日常验证项");
+                if (diskTask is null)
+                {
+                    return "FAIL: disk config.json missing edited task Name='星铁日常验证项'";
+                }
+                if (diskTask.Args != "--verify-persist"
+                    || diskTask.TimeoutMinutes != 47
+                    || diskTask.WaitMode != WaitModes.WindowTitle
+                    || diskTask.ExternalLogView != "node"
+                    || diskTask.ExternalLogEncoding != "gbk"
+                    || !diskTask.WindowKeywords.Contains("崩坏：星穹铁道")
+                    || diskTask.Subtasks.Count == 0
+                    || diskTask.Subtasks[0].Enabled != false
+                    || diskTask.Subtasks[0].Name != "前置点击自检")
+                {
+                    return $"FAIL: disk mismatch args={diskTask.Args}, timeout={diskTask.TimeoutMinutes}, wait={diskTask.WaitMode}, view={diskTask.ExternalLogView}, enc={diskTask.ExternalLogEncoding}, winKw={string.Join(",", diskTask.WindowKeywords)}, subEnabled={diskTask.Subtasks.FirstOrDefault()?.Enabled}";
+                }
+
+                return "TASKS_SAVE_VERIFY_PASS";
+            });
+        }).Unwrap();
     }
 }

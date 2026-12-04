@@ -227,6 +227,27 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                        <TextBlock Text="卡片毛玻璃效果" Style="{StaticResource YomoriBodyStyle}" VerticalAlignment="Center" />
+                                        <yc:HelpTip Title="亚克力磨砂浓度调节" Body="调节任务编排卡片与全局浮层的亚克力高斯模糊通透度：0% 关闭模糊切换纯实色（零 GPU 开销），72% 推荐通透磨砂，100% 极致透底；也可随时从顶栏右侧调色按钮实时拖动。" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                        <Slider x:Name="CardGlassSlider"
+                                                Width="160"
+                                                Minimum="0" Maximum="100"
+                                                StepFrequency="1"
+                                                ValueChanged="OnCardGlassChanged" />
+                                        <TextBlock x:Name="CardGlassValueText" Width="46" TextAlignment="Right" FontSize="12"
+                                                   VerticalAlignment="Center" Foreground="{ThemeResource YomoriTextSecondaryBrush}" />
+                                    </StackPanel>
+                                </Grid>
+                                <Border Style="{StaticResource YomoriRowDividerStyle}" />
+
+                                <Grid Style="{StaticResource YomoriSettingRowStyle}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                         <TextBlock Text="窗口材质" Style="{StaticResource YomoriBodyStyle}" VerticalAlignment="Center" />
                                         <yc:HelpTip Title="云母与亚克力材质" Body="云母（Mica）提取桌面壁纸色调；亚克力（Acrylic）对窗口后方实时模糊，玻璃通透感最强；纯色则完全不透明。" />
                                     </StackPanel>

@@ -92,9 +92,28 @@ public partial class App : Application
                 {
                     var cmdArgs = System.Environment.GetCommandLineArgs();
                     string? savePng = null;
-                    for (var i = 0; i < cmdArgs.Length - 1; i++)
+                    string? verifyTasksReport = null;
+                    var openGlassPreview = false;
+                    for (var i = 0; i < cmdArgs.Length; i++)
                     {
-                        if (string.Equals(cmdArgs[i], "--preview-page", System.StringComparison.OrdinalIgnoreCase))
+                        if (string.Equals(cmdArgs[i], "--preview-glass-level", System.StringComparison.OrdinalIgnoreCase) && i + 1 < cmdArgs.Length)
+                        {
+                            if (int.TryParse(cmdArgs[i + 1], out var gl))
+                            {
+                                Views.GlassEffectSettings.SetLevel(gl, persist: false);
+                            }
+                            i++;
+                        }
+                        else if (string.Equals(cmdArgs[i], "--preview-open-glass", System.StringComparison.OrdinalIgnoreCase))
+                        {
+                            openGlassPreview = true;
+                        }
+                        else if (string.Equals(cmdArgs[i], "--verify-tasks-save", System.StringComparison.OrdinalIgnoreCase) && i + 1 < cmdArgs.Length)
+                        {
+                            verifyTasksReport = cmdArgs[i + 1];
+                            i++;
+                        }
+                        else if (string.Equals(cmdArgs[i], "--preview-page", System.StringComparison.OrdinalIgnoreCase) && i + 1 < cmdArgs.Length)
                         {
                             var previewTarget = cmdArgs[i + 1];
                             if (string.Equals(previewTarget, "home-drawer", System.StringComparison.OrdinalIgnoreCase))
@@ -107,11 +126,37 @@ public partial class App : Application
                             {
                                 ViewModel.Navigate(previewTarget);
                             }
+                            i++;
                         }
-                        else if (string.Equals(cmdArgs[i], "--save-preview-png", System.StringComparison.OrdinalIgnoreCase))
+                        else if (string.Equals(cmdArgs[i], "--save-preview-png", System.StringComparison.OrdinalIgnoreCase) && i + 1 < cmdArgs.Length)
                         {
                             savePng = cmdArgs[i + 1];
+                            i++;
                         }
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(verifyTasksReport))
+                    {
+                        var reportPath = verifyTasksReport;
+                        try
+                        {
+                            var verdict = await Views.TasksPage.RunPersistenceSelfTestAsync();
+                            System.IO.File.WriteAllText(reportPath, verdict, new System.Text.UTF8Encoding(false));
+                        }
+                        catch (System.Exception ex)
+                        {
+                            System.IO.File.WriteAllText(reportPath, "FAIL_EX: " + ex, new System.Text.UTF8Encoding(false));
+                        }
+                        finally
+                        {
+                            System.Environment.Exit(0);
+                        }
+                        return;
+                    }
+
+                    if (openGlassPreview && MainWindow?.CurrentPage is Views.TasksPage tp)
+                    {
+                        tp.OpenGlassFlyoutForPreview();
                     }
 
                     if (!string.IsNullOrWhiteSpace(savePng))

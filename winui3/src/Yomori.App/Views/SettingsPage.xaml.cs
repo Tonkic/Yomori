@@ -305,6 +305,7 @@ public sealed partial class SettingsPage : Page
             _themeHintCts?.Cancel();
             // 单例 VM：页面切换时解绑，别把本页的控件留在订阅链上
             VM.PropertyChanged -= OnReadinessPropertyChanged;
+            GlassEffectSettings.LevelChanged -= SyncCardGlassFromExternal;
         };
         Loaded += async (_, _) =>
         {
@@ -348,11 +349,14 @@ public sealed partial class SettingsPage : Page
 
         Loaded += OnReadinessSectionLoaded;
         VM.PropertyChanged += OnReadinessPropertyChanged;
+        GlassEffectSettings.LevelChanged += SyncCardGlassFromExternal;
 
         _syncing = true;
         try
         {
             ShutdownDelayBox.Value = VM.Config.ShutdownDelaySeconds;
+            CardGlassSlider.Value = GlassEffectSettings.Level;
+            CardGlassValueText.Text = GlassEffectSettings.FormatBadge(GlassEffectSettings.Level);
 
             var theme = VM.Config.Theme;
             var index = 0;
@@ -403,6 +407,43 @@ public sealed partial class SettingsPage : Page
     public MainViewModel VM => App.ViewModel;
 
     public IReadOnlyList<KeyValuePair<string, string>> ThemeItems => AppConfig.ThemeItems;
+
+    private void SyncCardGlassFromExternal(int level)
+    {
+        if (_unloaded)
+        {
+            return;
+        }
+
+        if (!DispatcherQueue.HasThreadAccess)
+        {
+            DispatcherQueue.TryEnqueue(() => SyncCardGlassFromExternal(level));
+            return;
+        }
+
+        _syncing = true;
+        try
+        {
+            CardGlassSlider.Value = level;
+            CardGlassValueText.Text = GlassEffectSettings.FormatBadge(level);
+        }
+        finally
+        {
+            _syncing = false;
+        }
+    }
+
+    private void OnCardGlassChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_syncing || _unloaded)
+        {
+            return;
+        }
+
+        var v = (int)Math.Round(e.NewValue);
+        CardGlassValueText.Text = GlassEffectSettings.FormatBadge(v);
+        GlassEffectSettings.SetLevel(v, persist: true);
+    }
 
     private void OnShutdownDelayChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
     {
