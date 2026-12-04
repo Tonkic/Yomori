@@ -93,7 +93,6 @@ public partial class App : Application
                     var cmdArgs = System.Environment.GetCommandLineArgs();
                     string? savePng = null;
                     string? verifyTasksReport = null;
-                    var openGlassPreview = false;
                     for (var i = 0; i < cmdArgs.Length; i++)
                     {
                         if (string.Equals(cmdArgs[i], "--preview-glass-level", System.StringComparison.OrdinalIgnoreCase) && i + 1 < cmdArgs.Length)
@@ -103,10 +102,6 @@ public partial class App : Application
                                 Views.GlassEffectSettings.SetLevel(gl, persist: false);
                             }
                             i++;
-                        }
-                        else if (string.Equals(cmdArgs[i], "--preview-open-glass", System.StringComparison.OrdinalIgnoreCase))
-                        {
-                            openGlassPreview = true;
                         }
                         else if (string.Equals(cmdArgs[i], "--verify-tasks-save", System.StringComparison.OrdinalIgnoreCase) && i + 1 < cmdArgs.Length)
                         {
@@ -121,6 +116,11 @@ public partial class App : Application
                                 Views.HomePage.AutoOpenDrawerOnPreview = true;
                                 ViewModel.Navigate("home");
                                 (MainWindow?.CurrentPage as Views.HomePage)?.OpenQuickDrawerForPreview();
+                            }
+                            else if (previewTarget.StartsWith("settings:", System.StringComparison.OrdinalIgnoreCase))
+                            {
+                                Views.SettingsPage.PendingInitialSection = previewTarget["settings:".Length..];
+                                ViewModel.Navigate("settings");
                             }
                             else
                             {
@@ -152,11 +152,6 @@ public partial class App : Application
                             System.Environment.Exit(0);
                         }
                         return;
-                    }
-
-                    if (openGlassPreview && MainWindow?.CurrentPage is Views.TasksPage tp)
-                    {
-                        tp.OpenGlassFlyoutForPreview();
                     }
 
                     if (!string.IsNullOrWhiteSpace(savePng))

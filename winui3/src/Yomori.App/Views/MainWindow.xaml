@@ -292,7 +292,7 @@
                 </StackPanel>
             </Border>
 
-            <!-- 右侧：避开系统最小化/最大化/关闭区（预留 146px），悬浮毛玻璃调节、换壁纸、实时态势胶囊与通知铃铛 -->
+            <!-- 右侧：避开系统最小化/最大化/关闭区（预留 146px），悬浮换壁纸、实时态势、通知铃铛与显式设置入口 -->
             <StackPanel x:Name="HeaderRightCluster"
                         Orientation="Horizontal"
                         Spacing="8"
@@ -300,15 +300,21 @@
                         VerticalAlignment="Center"
                         Margin="0,0,146,0">
 
-                <!-- 全局毛玻璃效果调节按钮（任意页面一键拖动调节亚克力通透度） -->
-                <Button x:Name="WindowGlassButton"
-                        Width="32" Height="32" Padding="0" CornerRadius="16"
+                <!-- 显式全局设置入口（直达设置页 · 含主题与毛玻璃调节） -->
+                <Button x:Name="HeaderSettingsButton"
+                        Height="32"
+                        Padding="11,0"
+                        CornerRadius="16"
                         Background="{ThemeResource YomoriGlassChipBrush}"
                         BorderBrush="{ThemeResource YomoriGlassBorderBrush}"
                         BorderThickness="1"
-                        AutomationProperties.Name="调节毛玻璃效果"
-                        ToolTipService.ToolTip="调节卡片毛玻璃效果（0%–100%）">
-                    <FontIcon Glyph="&#xE790;" FontSize="12.5" Foreground="{ThemeResource YomoriTextPrimaryBrush}" />
+                        Click="OnHeaderSettingsClicked"
+                        AutomationProperties.Name="全局设置"
+                        ToolTipService.ToolTip="打开全局设置（外观毛玻璃、连接、通知与数据）">
+                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <FontIcon Glyph="&#xE713;" FontSize="12" Foreground="{ThemeResource YomoriTextPrimaryBrush}" />
+                        <TextBlock Text="设置" FontSize="12" Foreground="{ThemeResource YomoriTextPrimaryBrush}" VerticalAlignment="Center" />
+                    </StackPanel>
                 </Button>
 
                 <!-- 换壁纸按钮（左键立即随机换图，右键可固定/打开图库/恢复随机） -->

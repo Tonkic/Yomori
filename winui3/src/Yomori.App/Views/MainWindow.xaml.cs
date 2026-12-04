@@ -210,8 +210,7 @@ public sealed partial class MainWindow : Window
         // 右侧执行状态栏：建行对象、恢复上次的展开/收起、起 1Hz 刷新
         InitializeSideStatus();
 
-        // Collapse 54px 极窄半透明纯图标侧轨 + 顶栏毛玻璃调节浮层
-        WindowGlassButton.Flyout = GlassEffectSettings.CreateTuningFlyout();
+        // Collapse 54px 极窄半透明纯图标侧轨 + 监听全局毛玻璃浓度变更
         GlassEffectSettings.LevelChanged += OnGlassLevelChanged;
         InitializeNavPane();
         RootGrid.SizeChanged += OnRootGridSizeChanged;
@@ -543,6 +542,9 @@ public sealed partial class MainWindow : Window
 
     private async void OnWindowShuffleWallpaperClicked(object sender, RoutedEventArgs e) =>
         await ShuffleWallpaperAsync();
+
+    private void OnHeaderSettingsClicked(object sender, RoutedEventArgs e) =>
+        NavigateTo("settings");
 
     private async void OnWindowPinWallpaperClicked(object sender, RoutedEventArgs e) =>
         await PickPinnedWallpaperAsync();

@@ -4,17 +4,12 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
-using Microsoft.UI.Text;
-using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Controls.Primitives;
-using Microsoft.UI.Xaml.Media;
 using Yomori.Services;
 
 namespace Yomori.Views;
 
 /// <summary>
-/// 卡片与浮层亚克力毛玻璃浓度（0..100%）轻量级持久化与实时联动总线。
+/// 卡片与浮层亚克力毛玻璃浓度（0..100%）轻量级持久化与实时联动总线（由「设置 → 外观与壁纸」统一调节）。
 /// 独立存于 glass-ui.json，不改动 config.json schema 与会话代理契约；写盘走后台 400ms 去抖，零 UI 阻塞。
 /// </summary>
 internal static class GlassEffectSettings
@@ -157,140 +152,5 @@ internal static class GlassEffectSettings
         {
             // 外观偏好落盘失败不影响主流程
         }
-    }
-
-    /// <summary>构建顶栏与任务编排页共用的实时毛玻璃调节浮层（拖动 60fps 零卡顿更新）。</summary>
-    public static Flyout CreateTuningFlyout()
-    {
-        var syncing = false;
-
-        var titleText = new TextBlock
-        {
-            Text = "卡片毛玻璃效果",
-            FontSize = 13.5,
-            FontWeight = FontWeights.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-
-        var valueBadge = new TextBlock
-        {
-            Text = FormatBadge(Level),
-            FontSize = 12.5,
-            FontWeight = FontWeights.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Right,
-        };
-        if (Application.Current?.Resources.TryGetValue("YomoriUiAccentBrush", out var accentObj) == true &&
-            accentObj is Brush accentBrush)
-        {
-            valueBadge.Foreground = accentBrush;
-        }
-
-        var headerGrid = new Grid();
-        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Grid.SetColumn(titleText, 0);
-        Grid.SetColumn(valueBadge, 1);
-        headerGrid.Children.Add(titleText);
-        headerGrid.Children.Add(valueBadge);
-
-        var slider = new Slider
-        {
-            Minimum = 0,
-            Maximum = 100,
-            StepFrequency = 1,
-            Value = Level,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-        };
-
-        slider.ValueChanged += (_, args) =>
-        {
-            if (syncing)
-            {
-                return;
-            }
-            var v = (int)Math.Round(args.NewValue);
-            valueBadge.Text = FormatBadge(v);
-            SetLevel(v, persist: true);
-        };
-
-        var presetsRow = new Grid { ColumnSpacing = 6 };
-        (string Label, int Val)[] presets =
-        {
-            ("关闭", 0),
-            ("柔和", 42),
-            ("通透", 72),
-            ("极透", 92),
-        };
-
-        for (var i = 0; i < presets.Length; i++)
-        {
-            presetsRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            var (label, presetVal) = presets[i];
-            var btn = new Button
-            {
-                Content = label,
-                FontSize = 11.5,
-                Height = 28,
-                Padding = new Thickness(0),
-                CornerRadius = new CornerRadius(8),
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-            };
-            btn.Click += (_, _) =>
-            {
-                syncing = true;
-                slider.Value = presetVal;
-                valueBadge.Text = FormatBadge(presetVal);
-                syncing = false;
-                SetLevel(presetVal, persist: true);
-            };
-            Grid.SetColumn(btn, i);
-            presetsRow.Children.Add(btn);
-        }
-
-        var caption = new TextBlock
-        {
-            Text = "实时调节任务卡片与浮层的亚克力高斯磨砂通透度（0% 关闭模糊零开销）。",
-            FontSize = 11.5,
-            Opacity = 0.68,
-            TextWrapping = TextWrapping.Wrap,
-        };
-
-        var root = new StackPanel
-        {
-            Width = 268,
-            Spacing = 10,
-        };
-        root.Children.Add(headerGrid);
-        root.Children.Add(slider);
-        root.Children.Add(presetsRow);
-        root.Children.Add(caption);
-
-        void SyncExternal(int nextLevel)
-        {
-            syncing = true;
-            slider.Value = nextLevel;
-            valueBadge.Text = FormatBadge(nextLevel);
-            syncing = false;
-        }
-
-        var flyout = new Flyout
-        {
-            Placement = FlyoutPlacementMode.BottomEdgeAlignedRight,
-            Content = root,
-        };
-        flyout.Opened += (_, _) =>
-        {
-            SyncExternal(Level);
-            LevelChanged -= SyncExternal;
-            LevelChanged += SyncExternal;
-        };
-        flyout.Closed += (_, _) =>
-        {
-            LevelChanged -= SyncExternal;
-            FlushSave();
-        };
-
-        return flyout;
     }
 }

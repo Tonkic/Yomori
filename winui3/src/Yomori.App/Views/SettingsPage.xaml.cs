@@ -81,9 +81,12 @@ public sealed partial class SettingsPage : Page
     /// <summary>分类键。与 XAML 里 Section_&lt;key&gt; 面板、导航项 Tag 一一对应。</summary>
     private static readonly string[] SectionKeys =
     {
-        "general", "connection", "notifications", "environment",
+        "general", "appearance", "connection", "notifications", "environment",
         "updates", "data", "developer", "about",
     };
+
+    /// <summary>外部跳转指定首次进入时展开的分类（例如 "appearance"）。</summary>
+    public static string? PendingInitialSection { get; set; }
 
     /// <summary>当前显示的分类。主题切换会重建内容树、Loaded 再来一次，靠它把分类补回去。</summary>
     private string _currentSection = SectionKeys[0];
@@ -269,6 +272,7 @@ public sealed partial class SettingsPage : Page
     private static string SectionTitleOf(string key) => key switch
     {
         "general" => "常规",
+        "appearance" => "外观与壁纸",
         "connection" => "连接与显示",
         "notifications" => "通知",
         "environment" => "环境检查",
@@ -281,7 +285,8 @@ public sealed partial class SettingsPage : Page
 
     private static string SectionSubtitleOf(string key) => key switch
     {
-        "general" => "程序启动、收尾与界面相关的常用设置。",
+        "general" => "程序启动、收尾与窗口常驻相关的常用设置。",
+        "appearance" => "界面明暗主题、卡片亚克力毛玻璃浓度与全局背景壁纸。",
         "connection" => "远程桌面的连接方式、画面解码与会话行为；改动大多在下次连接生效。",
         "notifications" => "任务与通道跑完时，本机主控端弹出的通知。",
         "environment" => "连接前的通道预检，以及本机多账户远程桌面（RDP）的只读检测与解锁。",
@@ -402,6 +407,13 @@ public sealed partial class SettingsPage : Page
         // 分类导航初始化完毕，此后 SelectionChanged 才算用户操作。
         // XAML 里第一项带 IsSelected="True"，构造期间那次回调要挡掉。
         _sectionsReady = true;
+
+        if (!string.IsNullOrWhiteSpace(PendingInitialSection))
+        {
+            var initial = PendingInitialSection!;
+            PendingInitialSection = null;
+            ShowSection(initial, resetScroll: true, animate: false);
+        }
     }
 
     public MainViewModel VM => App.ViewModel;
@@ -444,6 +456,53 @@ public sealed partial class SettingsPage : Page
         CardGlassValueText.Text = GlassEffectSettings.FormatBadge(v);
         GlassEffectSettings.SetLevel(v, persist: true);
     }
+
+    private void OnCardGlassPresetClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string raw } || !int.TryParse(raw, out var preset))
+        {
+            return;
+        }
+
+        _syncing = true;
+        try
+        {
+            CardGlassSlider.Value = preset;
+            CardGlassValueText.Text = GlassEffectSettings.FormatBadge(preset);
+        }
+        finally
+        {
+            _syncing = false;
+        }
+        GlassEffectSettings.SetLevel(preset, persist: true);
+    }
+
+    private async void OnSettingsShuffleWallpaper(object sender, RoutedEventArgs e)
+    {
+        if (App.MainWindow is { } win)
+        {
+            await win.ShuffleWallpaperAsync();
+        }
+    }
+
+    private async void OnSettingsPinWallpaper(object sender, RoutedEventArgs e)
+    {
+        if (App.MainWindow is { } win)
+        {
+            await win.PickPinnedWallpaperAsync();
+        }
+    }
+
+    private async void OnSettingsRestoreRandomWallpaper(object sender, RoutedEventArgs e)
+    {
+        if (App.MainWindow is { } win)
+        {
+            await win.RestoreRandomWallpaperAsync();
+        }
+    }
+
+    private void OnSettingsOpenWallpaperFolder(object sender, RoutedEventArgs e) =>
+        App.MainWindow?.OpenWallpaperFolder();
 
     private void OnShutdownDelayChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
     {

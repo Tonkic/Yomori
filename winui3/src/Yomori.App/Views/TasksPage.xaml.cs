@@ -41,7 +41,6 @@ public sealed partial class TasksPage : Page
     /// </summary>
     private readonly PropertyChangedEventHandler _vmPropertyChanged;
     private readonly Action _onConfigSaved;
-    private readonly Action<int> _onGlassLevelChanged;
 
     public TasksPage()
     {
@@ -54,12 +53,8 @@ public sealed partial class TasksPage : Page
         WaitTimingBox.ItemsSource = VM.WaitTimingItems;
         PostTaskActionBox.ItemsSource = VM.PostTaskActionItems;
 
-        TasksGlassButton.Flyout = GlassEffectSettings.CreateTuningFlyout();
-        UpdateGlassButtonBadge(GlassEffectSettings.Level);
-
         _vmPropertyChanged = OnViewModelPropertyChanged;
         _onConfigSaved = OnViewModelConfigSaved;
-        _onGlassLevelChanged = UpdateGlassButtonBadge;
 
         // WinUI 3 没有 TextBox.TextChangedEvent / UIElement.LostFocusEvent 这种
         // 静态 RoutedEvent 标识符，不能走 AddHandler；改为 Loaded 时遍历子树挂普通事件。
@@ -80,9 +75,6 @@ public sealed partial class TasksPage : Page
             VM.StopFallbackRequested += OnStopFallbackRequested;
             VM.ConfigSaved -= _onConfigSaved;
             VM.ConfigSaved += _onConfigSaved;
-            GlassEffectSettings.LevelChanged -= _onGlassLevelChanged;
-            GlassEffectSettings.LevelChanged += _onGlassLevelChanged;
-            UpdateGlassButtonBadge(GlassEffectSettings.Level);
 
             // 确保 x:Bind 的 ScopeList.ItemsSource / TaskList.ItemsSource 已绑定完成再对齐选中项，
             // 杜绝构造期 ItemsSource 为 null 导致切页返回后通道与任务选中态被重置。
@@ -109,7 +101,6 @@ public sealed partial class TasksPage : Page
             VM.StopNoticeRequested -= OnStopNoticeRequested;
             VM.StopFallbackRequested -= OnStopFallbackRequested;
             VM.ConfigSaved -= _onConfigSaved;
-            GlassEffectSettings.LevelChanged -= _onGlassLevelChanged;
         };
     }
 
@@ -117,20 +108,6 @@ public sealed partial class TasksPage : Page
     {
         CommitAndDetachBeforeUnload();
         base.OnNavigatedFrom(e);
-    }
-
-    private void UpdateGlassButtonBadge(int level)
-    {
-        if (!DispatcherQueue.HasThreadAccess)
-        {
-            DispatcherQueue.TryEnqueue(() => UpdateGlassButtonBadge(level));
-            return;
-        }
-
-        if (TasksGlassBadgeText is not null)
-        {
-            TasksGlassBadgeText.Text = level <= 0 ? "毛玻璃 关" : $"毛玻璃 {level}%";
-        }
     }
 
     private void OnViewModelConfigSaved()
@@ -504,22 +481,27 @@ public sealed partial class TasksPage : Page
         }
 
         SyncTaskSelection();
-        _ = FocusTaskNameAsync();
+        FocusTaskName();
         ShowUndoNotice(
             kind == "wait" ? "已添加等待任务" : "已添加脚本任务",
             () => VM.RemoveTaskForUndo(task));
     }
 
-    private async Task FocusTaskNameAsync()
+    private void FocusTaskName()
     {
-        await Task.Yield();
-        // 详情表单的名称框没有 x:Name（用 DataContext 绑定），从可视树里找第一个 TextBox。
-        var box = FindFirstTextBox(FormHost);
-        if (box is not null)
+        DispatcherQueue.TryEnqueue(() =>
         {
-            box.Focus(FocusState.Programmatic);
-            box.SelectAll();
-        }
+            if (!_isPageLoaded)
+            {
+                return;
+            }
+            var box = TaskNameBox ?? FindFirstTextBox(FormHost);
+            if (box is not null)
+            {
+                box.Focus(FocusState.Programmatic);
+                box.SelectAll();
+            }
+        });
     }
 
     private static TextBox? FindFirstTextBox(DependencyObject root)
@@ -563,19 +545,25 @@ public sealed partial class TasksPage : Page
         DetailTitle.Text = "子任务详情";
         BreadcrumbParentButton.Content = parent.DisplayName;
         BreadcrumbSubtaskText.Text = $"子任务 {Math.Max(1, index + 1)}";
-        _ = FocusSubtaskNameAsync();
+        FocusSubtaskName();
         PlayDetailTransition();
     }
 
-    private async Task FocusSubtaskNameAsync()
+    private void FocusSubtaskName()
     {
-        await Task.Yield();
-        var box = FindFirstTextBox(SubtaskFormHost);
-        if (box is not null)
+        DispatcherQueue.TryEnqueue(() =>
         {
-            box.Focus(FocusState.Programmatic);
-            box.SelectAll();
-        }
+            if (!_isPageLoaded || _editingSubtaskDraft is null)
+            {
+                return;
+            }
+            var box = FindFirstTextBox(SubtaskFormHost);
+            if (box is not null)
+            {
+                box.Focus(FocusState.Programmatic);
+                box.SelectAll();
+            }
+        });
     }
 
     private void EndSubtaskEdit()
@@ -937,7 +925,7 @@ public sealed partial class TasksPage : Page
         action?.Invoke();
     }
 
-    // ---------------- 队列 Toggle 失败/取消 300ms 回拨 ----------------
+    // ---------------- 队列行内开关：UI 线程合并落盘（与通道开关一致，绝不跨线程改绑定属性） ----------------
 
     private readonly Dictionary<TaskConfig, bool> _pendingTaskToggles = new();
     private bool _taskToggleFlushQueued;
@@ -953,17 +941,8 @@ public sealed partial class TasksPage : Page
             return;
         }
 
-        // Toggled 早于 TwoWay 回写：必须读控件当前值，读 task.Enabled 会是旧值。
         if (task.Enabled == toggle.IsOn)
         {
-            return;
-        }
-
-        if (task.TogglePending)
-        {
-            _syncingTaskToggle = true;
-            toggle.IsOn = task.Enabled;
-            _syncingTaskToggle = false;
             return;
         }
 
@@ -983,13 +962,13 @@ public sealed partial class TasksPage : Page
         }
 
         _taskToggleFlushQueued = true;
-        if (!DispatcherQueue.TryEnqueue(() => _ = FlushTaskTogglesAsync()))
+        if (!DispatcherQueue.TryEnqueue(FlushTaskToggles))
         {
-            _ = FlushTaskTogglesAsync();
+            FlushTaskToggles();
         }
     }
 
-    private async Task FlushTaskTogglesAsync()
+    private void FlushTaskToggles()
     {
         _taskToggleFlushQueued = false;
         if (_pendingTaskToggles.Count == 0)
@@ -1000,33 +979,26 @@ public sealed partial class TasksPage : Page
         var batch = _pendingTaskToggles.ToArray();
         _pendingTaskToggles.Clear();
 
+        if (VM.IsRunning)
+        {
+            return;
+        }
+
         foreach (var (task, requested) in batch)
         {
-            var original = task.Enabled;
-            task.TogglePending = true;
-            try
-            {
-                using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
-                // 预留真实落盘钩子：这里只做一次可取消的短任务，超时立刻走回拨。
-                await Task.Run(() => { }, cts.Token).ConfigureAwait(false);
-                await RunOnUiThreadAsync(() =>
-                {
-                    task.Enabled = requested;
-                    task.TogglePending = false;
-                    VM.SaveConfig();
-                }).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                var reason = ex.GetType().Name
-                             + (string.IsNullOrWhiteSpace(ex.Message) ? "（无错误消息，详见运行日志）" : ex.Message);
-                await RunOnUiThreadAsync(() =>
-                {
-                    task.Enabled = original;
-                    task.TogglePending = false;
-                    ShowToggleNotice($"开关未能保存：{reason}", "查看日志", () => VM.Navigate("logs"));
-                }).ConfigureAwait(false);
-            }
+            task.TogglePending = false;
+            task.Enabled = requested;
+        }
+
+        try
+        {
+            VM.SaveConfig();
+        }
+        catch (Exception ex)
+        {
+            var reason = ex.GetType().Name
+                         + (string.IsNullOrWhiteSpace(ex.Message) ? "（无错误消息，详见运行日志）" : ex.Message);
+            ShowToggleNotice($"开关未能保存：{reason}", "查看日志", () => VM.Navigate("logs"));
         }
     }
 
@@ -3848,17 +3820,9 @@ public sealed partial class TasksPage : Page
         ReloadArgsForCurrentTask(autoFillPrimary: true);
     }
 
-    public void OpenGlassFlyoutForPreview()
-    {
-        if (TasksGlassButton?.Flyout is { } flyout)
-        {
-            flyout.ShowAt(TasksGlassButton);
-        }
-    }
-
     /// <summary>
-    /// 端到端界面自检：在真实 WinUI 可视树中编辑表单（含未失焦 TextBox / NumberBox / ComboBox / 子任务开关），
-    /// 立即跨页导航到设置页与通道页再切回任务页，逐项核验内存控件与磁盘 config.json 完全一致。
+    /// 端到端界面自检：在真实 WinUI 可视树中编辑表单（含未失焦 TextBox / NumberBox / ComboBox / 子任务开关）
+    /// + 同一拍连拨多条任务开关（复现并验证 TogglePending 不再转圈锁死），立即跨页导航再返回逐项核验。
     /// </summary>
     private static Task DelayOnUiAsync(int milliseconds)
     {
@@ -3945,6 +3909,31 @@ public sealed partial class TasksPage : Page
 
                 var subToggle = new ToggleSwitch { DataContext = task.Subtasks[0], IsOn = false };
                 page1.OnSubtaskEnabledToggled(subToggle, new RoutedEventArgs());
+
+                // 模拟同一拍连续拨动 2 条父任务开关（并再次拨关），验证绝不跨线程抛 0x8001010E 或锁死在 TogglePending
+                var task2 = vm.AddTaskRelativeToSelection("script");
+                if (task2 is null)
+                {
+                    return "FAIL: unable to create second script task for toggle burst test";
+                }
+                task2.Name = "绝区零连拨验证项";
+                vm.SelectedTask = task;
+                page1.SyncForm();
+
+                page1.OnTaskEnabledToggled(new ToggleSwitch { DataContext = task, IsOn = false }, new RoutedEventArgs());
+                page1.OnTaskEnabledToggled(new ToggleSwitch { DataContext = task2, IsOn = false }, new RoutedEventArgs());
+                page1.FlushTaskToggles();
+                if (task.TogglePending || task2.TogglePending || task.Enabled || task2.Enabled)
+                {
+                    return $"FAIL: toggle burst failed pending=({task.TogglePending},{task2.TogglePending}) enabled=({task.Enabled},{task2.Enabled})";
+                }
+                // 再把主验证项重新打开，确认不会弹回锁死
+                page1.OnTaskEnabledToggled(new ToggleSwitch { DataContext = task, IsOn = true }, new RoutedEventArgs());
+                page1.FlushTaskToggles();
+                if (!task.Enabled || task.TogglePending)
+                {
+                    return "FAIL: task could not be toggled back on";
+                }
 
                 var expectedScopeId = vm.SelectedScope?.Id ?? string.Empty;
 
