@@ -279,7 +279,19 @@ public sealed partial class MainWindow : Window
         var supported = acrylic ? IsAcrylicSupported : IsMicaSupported;
         var useBackdrop = wantsBackdrop && supported;
 
+        var desiredTheme = (config.Theme ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "light" => ElementTheme.Light,
+            "dark" => ElementTheme.Dark,
+            _ => ElementTheme.Default,
+        };
+        if (RootGrid.RequestedTheme != desiredTheme)
+        {
+            RootGrid.RequestedTheme = desiredTheme;
+        }
+
         var dark = RootGrid.ActualTheme == ElementTheme.Dark;
+        SyncSemanticThemePalette(dark);
         var (r, g, b) = WindowBackdrops.TintColor(dark);
 
         // ---- 只有"模式"变了才碰 SystemBackdrop ----
@@ -1689,6 +1701,9 @@ public sealed partial class MainWindow : Window
             anyActive |= session.IsActive;
         }
 
+        SyncToolbarContextualButtons();
+        RefreshMcpStatusUi();
+
         // 「有异常」由 VM 统一判（多块并行时那是整轮汇总的结论，单块各有各的收尾时机）
         var anyAbnormal = vm.PanelHasAbnormal;
 
@@ -2619,6 +2634,7 @@ public sealed partial class MainWindow : Window
 
         _stopPending = true;
         StopProgress.Visibility = Visibility.Visible;
+        StopIcon.Visibility = Visibility.Collapsed;
         StopButtonText.Text = "停止中…";
         StopButton.IsEnabled = false;
 
@@ -2657,9 +2673,208 @@ public sealed partial class MainWindow : Window
         _stopPending = false;
         _stopTimeoutTimer?.Stop();
         StopProgress.Visibility = Visibility.Collapsed;
+        StopIcon.Visibility = Visibility.Visible;
         StopButtonText.Text = "停止执行  F8";
         StopButton.IsEnabled = VM.CanStop;
         VM.NotifyStopNotice(message);
+    }
+
+    // ---------------- 双主题画刷同步 + MCP 状态胶囊 ----------------
+
+    private YomoriMcpServer? _mcpServer;
+
+    public void InitializeMcpStatus(YomoriMcpServer server)
+    {
+        _mcpServer = server;
+        server.StatusChanged += RefreshMcpStatusUi;
+        RefreshMcpStatusUi();
+    }
+
+    private static void SyncSemanticThemePalette(bool dark)
+    {
+        var resources = Application.Current?.Resources;
+        if (resources is null) return;
+
+        static void SetBrush(ResourceDictionary dict, string key, byte a, byte r, byte g, byte b)
+        {
+            if (dict.TryGetValue(key, out var item) && item is SolidColorBrush brush)
+            {
+                brush.Color = Color.FromArgb(a, r, g, b);
+            }
+        }
+
+        if (dark)
+        {
+            SetBrush(resources, "YomoriWindowBrush", 0xFF, 0x1C, 0x1C, 0x1E);
+            SetBrush(resources, "YomoriNavBrush", 0xFF, 0x17, 0x17, 0x19);
+            SetBrush(resources, "YomoriPageBrush", 0xFF, 0x20, 0x20, 0x23);
+            SetBrush(resources, "YomoriSurface1Brush", 0xFF, 0x24, 0x24, 0x28);
+            SetBrush(resources, "YomoriSurface1TranslucentBrush", 0xCC, 0x25, 0x25, 0x2B);
+            SetBrush(resources, "YomoriSurface2Brush", 0xFF, 0x2B, 0x2B, 0x32);
+            SetBrush(resources, "YomoriSurface3Brush", 0xFF, 0x34, 0x34, 0x3D);
+            SetBrush(resources, "YomoriSemanticBorderBrush", 0x26, 0xFF, 0xFF, 0xFF);
+            SetBrush(resources, "YomoriTextPrimaryBrush", 0xFF, 0xF3, 0xF3, 0xF5);
+            SetBrush(resources, "YomoriTextSecondaryBrush", 0xFF, 0xB5, 0xB5, 0xC0);
+            SetBrush(resources, "YomoriTextTertiaryBrush", 0xFF, 0x8A, 0x8A, 0x96);
+            SetBrush(resources, "YomoriTextIdleBrush", 0xFF, 0xA6, 0xA6, 0xB2);
+            SetBrush(resources, "YomoriIdleDecorBrush", 0xFF, 0x8A, 0x8A, 0x94);
+            SetBrush(resources, "YomoriUiAccentBrush", 0xFF, 0x60, 0xCD, 0xFF);
+            SetBrush(resources, "YomoriSuccessBrush", 0xFF, 0x6C, 0xCB, 0x8C);
+            SetBrush(resources, "YomoriWarningBrush", 0xFF, 0xF7, 0xB9, 0x55);
+            SetBrush(resources, "YomoriDangerSemanticBrush", 0xFF, 0xFF, 0x6B, 0x6B);
+        }
+        else
+        {
+            SetBrush(resources, "YomoriWindowBrush", 0xFF, 0xF3, 0xF4, 0xF8);
+            SetBrush(resources, "YomoriNavBrush", 0xFF, 0xEA, 0xEC, 0xEF);
+            SetBrush(resources, "YomoriPageBrush", 0xFF, 0xF7, 0xF8, 0xFB);
+            SetBrush(resources, "YomoriSurface1Brush", 0xFF, 0xFF, 0xFF, 0xFF);
+            SetBrush(resources, "YomoriSurface1TranslucentBrush", 0xD9, 0xFF, 0xFF, 0xFF);
+            SetBrush(resources, "YomoriSurface2Brush", 0xFF, 0xEE, 0xF1, 0xF6);
+            SetBrush(resources, "YomoriSurface3Brush", 0xFF, 0xE2, 0xE6, 0xEE);
+            SetBrush(resources, "YomoriSemanticBorderBrush", 0x18, 0x00, 0x00, 0x00);
+            SetBrush(resources, "YomoriTextPrimaryBrush", 0xFF, 0x1A, 0x1C, 0x20);
+            SetBrush(resources, "YomoriTextSecondaryBrush", 0xFF, 0x52, 0x56, 0x62);
+            SetBrush(resources, "YomoriTextTertiaryBrush", 0xFF, 0x6E, 0x73, 0x81);
+            SetBrush(resources, "YomoriTextIdleBrush", 0xFF, 0x5C, 0x60, 0x6D);
+            SetBrush(resources, "YomoriIdleDecorBrush", 0xFF, 0x87, 0x8C, 0x99);
+            SetBrush(resources, "YomoriUiAccentBrush", 0xFF, 0x00, 0x67, 0xC0);
+            SetBrush(resources, "YomoriSuccessBrush", 0xFF, 0x0F, 0x7B, 0x0F);
+            SetBrush(resources, "YomoriWarningBrush", 0xFF, 0x9D, 0x5D, 0x00);
+            SetBrush(resources, "YomoriDangerSemanticBrush", 0xFF, 0xC4, 0x2B, 0x1C);
+        }
+    }
+
+    private void SyncToolbarContextualButtons()
+    {
+        var isPaused = VM.IsRunning && !VM.CanPause;
+        PauseButton.Visibility = isPaused ? Visibility.Collapsed : Visibility.Visible;
+        ResumeButton.Visibility = isPaused ? Visibility.Visible : Visibility.Collapsed;
+        CancelShutdownButton.Visibility = VM.Config.ShutdownAfterDone ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void RefreshMcpStatusUi()
+    {
+        var server = _mcpServer ?? App.McpServer;
+        var resources = Application.Current?.Resources;
+        if (resources is null) return;
+
+        if (server is null || !server.IsEnabled)
+        {
+            McpStatusDot.Fill = (Brush)resources["YomoriIdleDecorBrush"];
+            McpStatusGlyph.Glyph = "\uE968";
+            McpStatusText.Text = "MCP · 已禁用";
+            McpStatusButton.BorderBrush = (Brush)resources["YomoriSemanticBorderBrush"];
+            McpFlyoutModeBadge.Text = "已禁用";
+            McpFlyoutEndpointText.Text = "已通过环境变量停用";
+            McpFlyoutLeaseText.Text = "主控内嵌 MCP 服务未开启。";
+            McpReleaseLeaseButton.IsEnabled = false;
+            return;
+        }
+
+        var snap = server.GetUiSnapshot();
+        McpFlyoutEndpointText.Text = snap.Endpoint;
+
+        if (!snap.IsStarted)
+        {
+            McpStatusDot.Fill = (Brush)resources["YomoriDangerSemanticBrush"];
+            McpStatusGlyph.Glyph = "\uEA39";
+            McpStatusText.Text = $"MCP · 离线 :{snap.Port}";
+            McpStatusButton.BorderBrush = (Brush)resources["YomoriDangerSemanticBrush"];
+            McpFlyoutModeBadge.Text = "离线";
+            McpFlyoutLeaseText.Text = "端口监听未建立（可能已被其他主控实例占用），详见运行日志。";
+            McpReleaseLeaseButton.IsEnabled = false;
+            return;
+        }
+
+        if (snap.LeaseActive)
+        {
+            var channelLabel = VM.Channels.FirstOrDefault(c =>
+                string.Equals(c.Id, snap.LeaseChannelId, StringComparison.OrdinalIgnoreCase))?.DisplayName
+                ?? snap.LeaseChannelId;
+            McpStatusDot.Fill = (Brush)resources["YomoriWarningBrush"];
+            McpStatusGlyph.Glyph = "\uE72E";
+            McpStatusText.Text = $"MCP · 接管中 ({channelLabel} · {snap.LeaseRemainingSeconds}s)";
+            McpStatusButton.BorderBrush = (Brush)resources["YomoriWarningBrush"];
+            McpFlyoutModeBadge.Text = "控制租约活动中";
+            McpFlyoutLeaseText.Text = $"AI 当前持有通道「{channelLabel}」的键鼠控制租约，剩余约 {snap.LeaseRemainingSeconds} 秒。为避免抢焦点，请勿同时手动点击该画面；如需人工接管可立即释放。";
+            McpReleaseLeaseButton.IsEnabled = true;
+            return;
+        }
+
+        McpReleaseLeaseButton.IsEnabled = false;
+        McpStatusGlyph.Glyph = "\uE968";
+        McpStatusButton.BorderBrush = (Brush)resources["YomoriSemanticBorderBrush"];
+
+        if (snap.InputTokenConfigured)
+        {
+            McpStatusDot.Fill = (Brush)resources["YomoriUiAccentBrush"];
+            McpStatusText.Text = $"MCP · 就绪 :{snap.Port}";
+            McpFlyoutModeBadge.Text = "可读写";
+            McpFlyoutLeaseText.Text = "已配置写令牌，当前无活动控制租约（AI 操作键鼠前须先申请短期租约）。";
+        }
+        else
+        {
+            McpStatusDot.Fill = (Brush)resources["YomoriSuccessBrush"];
+            McpStatusText.Text = $"MCP · 只读 :{snap.Port}";
+            McpFlyoutModeBadge.Text = "只读观察";
+            McpFlyoutLeaseText.Text = "未配置 YOMORI_MCP_TOKEN，仅开放状态与内嵌画面只读获取，所有键鼠写请求均安全拒绝。";
+        }
+    }
+
+    private void OnMcpFlyoutOpened(object sender, object e) => RefreshMcpStatusUi();
+
+    private void OnCopyMcpEndpointClicked(object sender, RoutedEventArgs e)
+    {
+        var server = _mcpServer ?? App.McpServer;
+        if (server is null) return;
+        var pkg = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        pkg.SetText(server.Endpoint);
+        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(pkg);
+    }
+
+    private async void OnReleaseMcpLeaseClicked(object sender, RoutedEventArgs e)
+    {
+        var server = _mcpServer ?? App.McpServer;
+        if (server is null) return;
+        await server.ForceReleaseLeaseFromUiAsync();
+        RefreshMcpStatusUi();
+    }
+
+    public async Task ExportPreviewPngAsync(string outputPath)
+    {
+        var rtb = new RenderTargetBitmap();
+        await rtb.RenderAsync(RootGrid);
+        var pixelBuffer = await rtb.GetPixelsAsync();
+        var bytes = System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.ToArray(pixelBuffer);
+
+        var dir = Path.GetDirectoryName(outputPath);
+        if (!string.IsNullOrEmpty(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        using var bmp = new System.Drawing.Bitmap(
+            rtb.PixelWidth,
+            rtb.PixelHeight,
+            System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        var rect = new System.Drawing.Rectangle(0, 0, rtb.PixelWidth, rtb.PixelHeight);
+        var data = bmp.LockBits(rect, System.Drawing.Imaging.ImageLockMode.WriteOnly, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        try
+        {
+            var rowBytes = rtb.PixelWidth * 4;
+            for (var y = 0; y < rtb.PixelHeight; y++)
+            {
+                System.Runtime.InteropServices.Marshal.Copy(
+                    bytes, y * rowBytes, IntPtr.Add(data.Scan0, y * data.Stride), rowBytes);
+            }
+        }
+        finally
+        {
+            bmp.UnlockBits(data);
+        }
+
+        bmp.Save(outputPath, System.Drawing.Imaging.ImageFormat.Png);
     }
 
     /// <summary>P1-A：任务页失败 InfoBar 的「展开状态栏」动作（仅用户点击路径）。</summary>

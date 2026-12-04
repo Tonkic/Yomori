@@ -27,26 +27,26 @@
                         ToolTipService.ToolTip="打开日志目录">
                     <FontIcon Glyph="&#xE838;" FontSize="16" />
                 </Button>
-                <Border Padding="6,2" CornerRadius="10"
-                        Background="{StaticResource YomoriSurface2Brush}">
-                    <TextBlock FontSize="11" Foreground="{ThemeResource YomoriTextTertiaryBrush}"
+                <Border Padding="8,3" CornerRadius="10"
+                        Background="{ThemeResource YomoriSurface2Brush}"
+                        BorderBrush="{ThemeResource YomoriSemanticBorderBrush}"
+                        BorderThickness="1">
+                    <TextBlock FontSize="11" Foreground="{ThemeResource YomoriTextSecondaryBrush}"
                                TextWrapping="NoWrap">
                         <Run Text="共 " /><Run Text="{x:Bind VM.LogLines.Count, Mode=OneWay}" /><Run Text=" 行" />
                     </TextBlock>
                 </Border>
             </StackPanel>
-            <!-- 破坏性操作沉最右，Danger 描边。 -->
+            <!-- 破坏性操作沉最右，统一语义 Danger 描边。 -->
             <Button Grid.Column="1" Content="清空显示" Click="OnClear"
-                    BorderBrush="{StaticResource YomoriDangerBrush}"
-                    Foreground="{StaticResource YomoriDangerBrush}"
-                    Background="Transparent" BorderThickness="1"
+                    Style="{StaticResource YomoriDangerOutlineButtonStyle}"
                     ToolTipService.ToolTip="只清当前显示，不清磁盘日志文件" />
         </Grid>
 
         <InfoBar Grid.Row="2"
                  Visibility="{x:Bind VM.DiagnosticLogHintVisibility, Mode=OneWay}"
                  Severity="Informational" IsClosable="True" IsOpen="True"
-                 Background="{StaticResource YomoriSurface1TranslucentBrush}"
+                 Background="{ThemeResource YomoriSurface1TranslucentBrush}"
                  Title="诊断日志已隐藏"
                  Message="带 [embed]、[memory] 的诊断行未显示；磁盘日志完整保留。可在「设置 → 开发者」打开开发者模式。" />
 
@@ -66,10 +66,10 @@
         </StackPanel>
 
         <Border Grid.Row="4"
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderBrush="{ThemeResource YomoriSemanticBorderBrush}"
                 BorderThickness="1"
                 CornerRadius="8"
-                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                Background="{ThemeResource YomoriSurface1TranslucentBrush}">
             <Grid>
                 <ListView x:Name="LogList"
                           ItemsSource="{x:Bind VM.FilteredLogLines, Mode=OneWay}"
@@ -89,7 +89,7 @@
                                          Fill="{x:Bind LevelBrush, Mode=OneWay}" />
                                 <Border Grid.Column="1" Padding="6,2" CornerRadius="10"
                                         VerticalAlignment="Center"
-                                        Background="{StaticResource YomoriSurface2Brush}">
+                                        Background="{ThemeResource YomoriSurface2Brush}">
                                     <StackPanel Orientation="Horizontal" Spacing="4">
                                         <FontIcon FontSize="14" VerticalAlignment="Center"
                                                   Glyph="{x:Bind Glyph, Mode=OneWay}"

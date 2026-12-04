@@ -23,9 +23,9 @@
         <Grid.ColumnDefinitions>
             <!-- P0-B：注意力权重（详情第一焦点 ≥ 通道 2:1），先满足最小可读宽，余量给详情。
                  基准宽窗口（内容区 ≥920 DIP）≈ 152 / 240 / 332，收起面板后余量自动流向详情。 -->
-            <ColumnDefinition x:Name="ChannelColumn" Width="0.24*" MinWidth="150" />
-            <ColumnDefinition x:Name="QueueColumn" Width="0.38*" MinWidth="240" />
-            <ColumnDefinition x:Name="DetailColumn" Width="0.58*" MinWidth="360" />
+            <ColumnDefinition x:Name="ChannelColumn" Width="0.28*" MinWidth="200" />
+            <ColumnDefinition x:Name="QueueColumn" Width="0.36*" MinWidth="240" />
+            <ColumnDefinition x:Name="DetailColumn" Width="0.56*" MinWidth="360" />
         </Grid.ColumnDefinitions>
 
         <!-- ===== 左：执行通道 ===== -->
@@ -38,19 +38,24 @@
 
             <TextBlock Grid.Row="0"
                        Text="通道"
-                       Style="{StaticResource SubtitleTextBlockStyle}"
+                       Style="{StaticResource YomoriColumnTitleStyle}"
                        Margin="0,0,0,8" />
 
             <Border Grid.Row="1"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderBrush="{ThemeResource YomoriSemanticBorderBrush}"
                     BorderThickness="1"
                     CornerRadius="8"
-                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                    Background="{ThemeResource YomoriSurface1TranslucentBrush}">
                 <ListView x:Name="ScopeList"
                           TabIndex="20"
                           ItemsSource="{x:Bind VM.ChannelScopes, Mode=OneWay}"
                           SelectionMode="Single"
                           SelectionChanged="OnScopeSelectionChanged">
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        </Style>
+                    </ListView.ItemContainerStyle>
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="models:ChannelScope">
                             <Grid Padding="8,6" ColumnSpacing="6"
@@ -76,16 +81,20 @@
 
                                     <TextBlock Grid.Row="0" Grid.Column="0"
                                                Text="{x:Bind Name, Mode=OneWay}"
+                                               Foreground="{ThemeResource YomoriTextPrimaryBrush}"
                                                TextTrimming="CharacterEllipsis" />
                                     <TextBlock Grid.Row="0" Grid.Column="1"
                                                Text="{x:Bind CountText, Mode=OneWay}"
-                                               FontSize="11" Opacity="0.6"
+                                               FontSize="11"
+                                               Foreground="{ThemeResource YomoriTextTertiaryBrush}"
                                                VerticalAlignment="Center"
                                                ToolTipService.ToolTip="该通道当前的任务数" />
 
                                     <TextBlock Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2"
                                                Text="{x:Bind Subtitle, Mode=OneWay}"
-                                               FontSize="11" Opacity="0.55" TextTrimming="CharacterEllipsis" />
+                                               FontSize="11"
+                                               Foreground="{ThemeResource YomoriTextSecondaryBrush}"
+                                               TextTrimming="CharacterEllipsis" />
 
                                     <!-- 不可用原因（停用 / 未配账户 / 总开关关闭 / 未知通道）。
                                          空串时文本块高度为 0，不需要额外的 Visibility 转换。 -->

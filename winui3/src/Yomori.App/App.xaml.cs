@@ -12,6 +12,9 @@ public partial class App : Application
     /// <summary>全局共享视图模型，必须在 UI 线程上创建（内部会捕获 DispatcherQueue）。</summary>
     public static ViewModels.MainViewModel ViewModel { get; private set; } = null!;
 
+    /// <summary>主控进程内的本机 MCP 服务，复用当前内嵌 RDP 连接。</summary>
+    public static YomoriMcpServer? McpServer { get; private set; }
+
     public App()
     {
         InitializeComponent();
@@ -71,6 +74,10 @@ public partial class App : Application
             Services.CrashLog.WriteNote(
                 "系统通知注册失败：" + Environment.NewLine + NotificationService.DisabledDetail);
         }
+        McpServer = new YomoriMcpServer(ViewModel, MainWindow.DispatcherQueue, ViewModel.AppendLog);
+        McpServer.Start();
+        MainWindow.InitializeMcpStatus(McpServer);
+        MainWindow.Closed += (_, _) => McpServer?.Dispose();
 
         // 首次启动初始化向导（计划书 winui3/docs/init-wizard-dialog-plan-2026-12-03.md）。
         // 判据用独立 init-wizard.json（不用 config.json 是否存在：部署路径可能提前生成它，
@@ -83,7 +90,39 @@ public partial class App : Application
                     System.IO.Path.Combine(AppPaths.BaseDir, "init-wizard.json"));
                 if (!state.IsPending())
                 {
-                    // 非首次：主窗口已经 Activate，无需额外动作
+                    var cmdArgs = System.Environment.GetCommandLineArgs();
+                    string? savePng = null;
+                    for (var i = 0; i < cmdArgs.Length - 1; i++)
+                    {
+                        if (string.Equals(cmdArgs[i], "--preview-page", System.StringComparison.OrdinalIgnoreCase))
+                        {
+                            ViewModel.Navigate(cmdArgs[i + 1]);
+                        }
+                        else if (string.Equals(cmdArgs[i], "--save-preview-png", System.StringComparison.OrdinalIgnoreCase))
+                        {
+                            savePng = cmdArgs[i + 1];
+                        }
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(savePng))
+                    {
+                        var targetPng = savePng;
+                        _previewExportTimer = MainWindow!.DispatcherQueue.CreateTimer();
+                        _previewExportTimer.Interval = System.TimeSpan.FromMilliseconds(1600);
+                        _previewExportTimer.IsRepeating = false;
+                        _previewExportTimer.Tick += async (_, _) =>
+                        {
+                            try
+                            {
+                                await MainWindow!.ExportPreviewPngAsync(targetPng);
+                            }
+                            finally
+                            {
+                                System.Environment.Exit(0);
+                            }
+                        };
+                        _previewExportTimer.Start();
+                    }
                     return;
                 }
 
@@ -147,4 +186,5 @@ public partial class App : Application
 
     /// <summary>UI 崩溃通知只发一次（1 = 已发过）。</summary>
     private static int _uiCrashNotified;
+    private static Microsoft.UI.Dispatching.DispatcherQueueTimer? _previewExportTimer;
 }

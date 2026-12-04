@@ -29,8 +29,8 @@
 
         <!-- ================= 左列：分类导航 ================= -->
         <Border Grid.Column="0"
-                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                Background="{ThemeResource YomoriSurface1TranslucentBrush}"
+                BorderBrush="{ThemeResource YomoriSemanticBorderBrush}"
                 BorderThickness="0,0,1,0">
             <Grid>
                 <Grid.RowDefinitions>
@@ -39,8 +39,8 @@
                 </Grid.RowDefinitions>
 
                 <StackPanel Grid.Row="0" Padding="16,16,12,10" Spacing="2">
-                    <TextBlock Text="全局设置" Style="{StaticResource SubtitleTextBlockStyle}" />
-                    <TextBlock Text="按类别查找选项" FontSize="12" Opacity="0.6" TextWrapping="Wrap" />
+                    <TextBlock Text="全局设置" Style="{StaticResource YomoriColumnTitleStyle}" />
+                    <TextBlock Text="按类别查找选项" Style="{StaticResource YomoriCaptionStyle}" TextWrapping="Wrap" />
                 </StackPanel>
 
                 <!-- 静态 8 项：Tag 即分类键，SettingsPage.xaml.cs 的 ShowSection 按它切面板。 -->
@@ -50,28 +50,52 @@
                           SelectionChanged="OnSectionNavSelectionChanged"
                           HorizontalAlignment="Stretch">
                     <ListViewItem Tag="general" IsSelected="True">
-                        <TextBlock Text="常规" FontSize="14" Margin="0,2" />
+                        <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,3">
+                            <FontIcon Glyph="&#xE713;" FontSize="15" Foreground="{ThemeResource YomoriUiAccentBrush}" />
+                            <TextBlock Text="常规" FontSize="14" VerticalAlignment="Center" />
+                        </StackPanel>
                     </ListViewItem>
                     <ListViewItem Tag="connection">
-                        <TextBlock Text="连接与显示" FontSize="14" Margin="0,2" />
+                        <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,3">
+                            <FontIcon Glyph="&#xE703;" FontSize="15" Foreground="{ThemeResource YomoriUiAccentBrush}" />
+                            <TextBlock Text="连接与显示" FontSize="14" VerticalAlignment="Center" />
+                        </StackPanel>
                     </ListViewItem>
                     <ListViewItem Tag="notifications">
-                        <TextBlock Text="通知" FontSize="14" Margin="0,2" />
+                        <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,3">
+                            <FontIcon Glyph="&#xEA8F;" FontSize="15" Foreground="{ThemeResource YomoriUiAccentBrush}" />
+                            <TextBlock Text="通知" FontSize="14" VerticalAlignment="Center" />
+                        </StackPanel>
                     </ListViewItem>
                     <ListViewItem Tag="environment">
-                        <TextBlock Text="环境检查" FontSize="14" Margin="0,2" />
+                        <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,3">
+                            <FontIcon Glyph="&#xE9D9;" FontSize="15" Foreground="{ThemeResource YomoriUiAccentBrush}" />
+                            <TextBlock Text="环境检查" FontSize="14" VerticalAlignment="Center" />
+                        </StackPanel>
                     </ListViewItem>
                     <ListViewItem Tag="updates">
-                        <TextBlock Text="更新" FontSize="14" Margin="0,2" />
+                        <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,3">
+                            <FontIcon Glyph="&#xE895;" FontSize="15" Foreground="{ThemeResource YomoriUiAccentBrush}" />
+                            <TextBlock Text="更新" FontSize="14" VerticalAlignment="Center" />
+                        </StackPanel>
                     </ListViewItem>
                     <ListViewItem Tag="data">
-                        <TextBlock Text="数据与日志" FontSize="14" Margin="0,2" />
+                        <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,3">
+                            <FontIcon Glyph="&#xE8B7;" FontSize="15" Foreground="{ThemeResource YomoriUiAccentBrush}" />
+                            <TextBlock Text="数据与日志" FontSize="14" VerticalAlignment="Center" />
+                        </StackPanel>
                     </ListViewItem>
                     <ListViewItem Tag="developer">
-                        <TextBlock Text="开发者" FontSize="14" Margin="0,2" />
+                        <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,3">
+                            <FontIcon Glyph="&#xEC7A;" FontSize="15" Foreground="{ThemeResource YomoriUiAccentBrush}" />
+                            <TextBlock Text="开发者" FontSize="14" VerticalAlignment="Center" />
+                        </StackPanel>
                     </ListViewItem>
                     <ListViewItem Tag="about">
-                        <TextBlock Text="关于" FontSize="14" Margin="0,2" />
+                        <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,3">
+                            <FontIcon Glyph="&#xE946;" FontSize="15" Foreground="{ThemeResource YomoriUiAccentBrush}" />
+                            <TextBlock Text="关于" FontSize="14" VerticalAlignment="Center" />
+                        </StackPanel>
                     </ListViewItem>
                 </ListView>
             </Grid>
@@ -81,7 +105,7 @@
         <!-- 横向必须 Stretch：ScrollViewer 默认不给内容无限宽，StackPanel 若再带
              HorizontalAlignment="Left" 就会按内容期望宽度收缩，卡片宽度不随窗口变。 -->
         <ScrollViewer x:Name="SettingsScroll" Grid.Column="1"
-                      Padding="16,12"
+                      Padding="20,14"
                       HorizontalScrollBarVisibility="Disabled"
                       HorizontalScrollMode="Disabled"
                       HorizontalContentAlignment="Stretch"
@@ -90,10 +114,10 @@
                         HorizontalAlignment="Stretch">
 
                 <StackPanel Spacing="2">
-                    <TextBlock x:Name="SectionTitle" Text="常规" Style="{StaticResource SubtitleTextBlockStyle}" />
+                    <TextBlock x:Name="SectionTitle" Text="常规" Style="{StaticResource YomoriPageTitleStyle}" />
                     <TextBlock x:Name="SectionSubtitle"
                                Text="程序启动、收尾与界面相关的常用设置。"
-                               FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
+                               Style="{StaticResource YomoriCaptionStyle}" TextWrapping="Wrap" />
                 </StackPanel>
 
                 <!-- ==================== 分类 1：常规 ==================== -->

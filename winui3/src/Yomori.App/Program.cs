@@ -130,6 +130,7 @@ public static class Program
     private static void Main(string[] args)
     {
         var isAgent = IsAgentInvocation(args);
+        var isUiPreview = Array.Exists(args, a => string.Equals(a, "--ui-preview", StringComparison.OrdinalIgnoreCase));
 
         // 崩溃日志必须先于一切业务代码装上：装晚了，从进程起到装上之间这段代码崩掉就没人管。
         //
@@ -145,9 +146,9 @@ public static class Program
         {
             WriteAgentBootLog(args);
         }
-        else if (RdpSessionService.IsElevated)
+        else if (RdpSessionService.IsElevated || isUiPreview)
         {
-            // 管理员身份已就位，继续往下走。
+            // 管理员身份已就位（或显式启用独立只读界面预览模式），继续往下走。
             // 提权由 app.manifest 的 requireAdministrator **声明式**完成，不再自己 runas 重启
             // （那套要先起普通权限进程再拉第二个，双进程且偶发窗口闪烁）。
         }
@@ -251,7 +252,7 @@ public static class Program
             // 单实例：窗口能收进状态栏之后，程序"看不见但还在跑"，用户很容易再双击一次 exe。
             // 没有这道闸门就是两个进程、两个托盘图标、两套任务（两条脚本可能抢同一个存档）。
             // 必须放在创建窗口之前：已有实例时把它的窗口叫出来，本进程立刻退出。
-            if (!SingleInstance.TryClaim())
+            if (!isUiPreview && !SingleInstance.TryClaim())
             {
                 SingleInstance.SignalExisting();
 

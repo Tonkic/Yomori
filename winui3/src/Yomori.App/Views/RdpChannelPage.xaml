@@ -30,15 +30,25 @@
 
                 <StackPanel Grid.Column="0" Spacing="3">
                     <TextBlock Text="{x:Bind ChannelName, Mode=OneWay}"
-                               Style="{StaticResource SubtitleTextBlockStyle}" />
+                               Style="{StaticResource YomoriColumnTitleStyle}" />
                     <TextBlock Text="{x:Bind TargetText, Mode=OneWay}"
-                               Opacity="0.7" FontSize="12" TextWrapping="Wrap" />
+                               Style="{StaticResource YomoriCaptionStyle}" TextWrapping="Wrap" />
                 </StackPanel>
 
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
                             VerticalAlignment="Center">
-                    <Button Content="连接本通道" Click="OnConnectPreviewClicked" />
-                    <Button Content="打开桥目录" Click="OnOpenBridgeClicked" />
+                    <Button Style="{StaticResource AccentButtonStyle}" Click="OnConnectPreviewClicked">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE703;" FontSize="13" />
+                            <TextBlock Text="连接本通道" />
+                        </StackPanel>
+                    </Button>
+                    <Button Click="OnOpenBridgeClicked">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE838;" FontSize="13" />
+                            <TextBlock Text="打开桥目录" />
+                        </StackPanel>
+                    </Button>
                 </StackPanel>
             </Grid>
         </Border>

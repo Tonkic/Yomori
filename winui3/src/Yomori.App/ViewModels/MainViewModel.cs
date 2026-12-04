@@ -235,19 +235,14 @@ public sealed class MainViewModel : ObservableObject
 
         Config = _configManager.Load();
 
-        // TCP 监听必须在用户点「开始执行」之前开好：代理由目标账户登录拉起，
-        // 主控后启动是常态，靠客户端重连补上；开跑闸门再按在线判据拦人。
-        _agentSessions.StartListeners(Config.Rdp.Channels);
-        if (Config.Rdp.Channels.Count == 0 && !string.IsNullOrWhiteSpace(Config.Rdp.TargetUser))
-        {
-            _agentSessions.StartListeners(new[] { ChannelFromSettings() });
-        }
-
         // 开发者模式一改就要重排日志页（不然开关看着像没生效）
         Config.PropertyChanged += OnConfigPropertyChanged;
 
         Tasks = new ObservableCollection<TaskConfig>(Config.Tasks);
 
+        // 日志与统计集合必须在 StartListeners 之前就位：StartListeners 内部遇到端口或
+        // agent.key 权限问题会立即同步调用 AppendLog，若集合尚未创建会直接抛 NullReferenceException
+        // 中断 MainViewModel 构造并导致后续 XAML 绑定空指针崩溃。
         LogLines = new ObservableCollection<string>();
         FilteredLogLines = new ObservableCollection<LogLineView>();
         StatRows = new ObservableCollection<StatRow>();
@@ -262,6 +257,14 @@ public sealed class MainViewModel : ObservableObject
             OnPropertyChanged(nameof(NotifyDotVisibility));
             OnPropertyChanged(nameof(HasUnreadNotifications));
         };
+
+        // TCP 监听必须在用户点「开始执行」之前开好：代理由目标账户登录拉起，
+        // 主控后启动是常态，靠客户端重连补上；开跑闸门再按在线判据拦人。
+        _agentSessions.StartListeners(Config.Rdp.Channels);
+        if (Config.Rdp.Channels.Count == 0 && !string.IsNullOrWhiteSpace(Config.Rdp.TargetUser))
+        {
+            _agentSessions.StartListeners(new[] { ChannelFromSettings() });
+        }
     }
 
     // ---------------- 通知中心（铃铛） ----------------

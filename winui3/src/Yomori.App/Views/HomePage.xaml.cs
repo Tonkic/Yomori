@@ -12,6 +12,7 @@ using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Navigation;
 using Windows.Storage.Streams;
 using Yomori.Helpers;
+using Yomori.Models;
 using Yomori.Services;
 using Yomori.ViewModels;
 
@@ -123,12 +124,21 @@ public sealed partial class HomePage : Page
         Interlocked.Increment(ref _bannerRequestVersion);
         _isPageActive = true;
 
+        VM.PropertyChanged += OnVmPropertyChangedForHome;
+        VM.ChannelMenuChanged += OnChannelsChangedForHome;
+        VM.Channels.CollectionChanged += OnChannelsCollectionChangedForHome;
+        RefreshChannelStrip();
+
         // 图片加载要 await 解码，导航回调里不能 await，发了就走（异常全在内部接住）
         _ = UpdateBannerAsync();
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
+        VM.PropertyChanged -= OnVmPropertyChangedForHome;
+        VM.ChannelMenuChanged -= OnChannelsChangedForHome;
+        VM.Channels.CollectionChanged -= OnChannelsCollectionChangedForHome;
+
         // 先让页面和所有在途请求失效，再做基类导航清理。即使 SetSourceAsync 无法取消，
         // 它完成后的续体也会在 ApplyBanner / SetPlaceholder 前被世代检查挡掉。
         _isPageActive = false;
@@ -157,6 +167,110 @@ public sealed partial class HomePage : Page
     /// <summary>通道管理页（与左侧菜单「会话通道 → 通道管理…」同一个 tag）。</summary>
     private void OnOpenChannels(object sender, RoutedEventArgs e) => VM.Navigate("channel-mgmt");
 
+    private void OnOpenMultiView(object sender, RoutedEventArgs e) => VM.Navigate("channels");
+
+    private void OnVmPropertyChangedForHome(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (_isPageActive && e.PropertyName == nameof(MainViewModel.Channels))
+        {
+            VM.Channels.CollectionChanged -= OnChannelsCollectionChangedForHome;
+            VM.Channels.CollectionChanged += OnChannelsCollectionChangedForHome;
+            RefreshChannelStrip();
+        }
+    }
+
+    private void OnChannelsChangedForHome(object? sender, EventArgs e)
+    {
+        if (_isPageActive) RefreshChannelStrip();
+    }
+
+    private void OnChannelsCollectionChangedForHome(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+    {
+        if (_isPageActive) RefreshChannelStrip();
+    }
+
+    private void RefreshChannelStrip()
+    {
+        HomeChannelStrip.Children.Clear();
+        var resources = Application.Current.Resources;
+
+        if (VM.Channels.Count == 0)
+        {
+            var emptyBtn = new Button
+            {
+                Padding = new Thickness(10, 4, 10, 4),
+                CornerRadius = new CornerRadius(12),
+                Background = (Brush)resources["YomoriSurface2Brush"],
+                BorderBrush = (Brush)resources["YomoriSemanticBorderBrush"],
+                BorderThickness = new Thickness(1),
+                Content = new TextBlock
+                {
+                    Text = "当前仅本地执行 · 点击新建后台会话通道",
+                    FontSize = 12,
+                    Foreground = (Brush)resources["YomoriTextSecondaryBrush"],
+                },
+            };
+            emptyBtn.Click += OnOpenChannels;
+            HomeChannelStrip.Children.Add(emptyBtn);
+            return;
+        }
+
+        foreach (var ch in VM.Channels)
+        {
+            var embedClient = VM.GetSurfaceClient(ch.Id);
+            var mstscaxState = VM.MstscaxState(ch.Id);
+            var connected = embedClient?.State == RdpClientState.Connected
+                            || mstscaxState == MstscaxSurfaceState.Connected;
+            var connecting = embedClient?.State == RdpClientState.Connecting
+                             || mstscaxState == MstscaxSurfaceState.Connecting;
+
+            var stateLabel = connected ? "已连接" : connecting ? "连接中" : ch.Enabled ? "未连接" : "已停用";
+            var dotBrushKey = connected
+                ? "YomoriSuccessBrush"
+                : connecting
+                    ? "YomoriWarningBrush"
+                    : "YomoriIdleDecorBrush";
+
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            row.Children.Add(new Microsoft.UI.Xaml.Shapes.Ellipse
+            {
+                Width = 7,
+                Height = 7,
+                VerticalAlignment = VerticalAlignment.Center,
+                Fill = (Brush)resources[dotBrushKey],
+            });
+            row.Children.Add(new TextBlock
+            {
+                Text = ch.DisplayName,
+                FontSize = 12,
+                FontWeight = Microsoft.UI.Text.FontWeights.Medium,
+                Foreground = (Brush)resources["YomoriTextPrimaryBrush"],
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+            row.Children.Add(new TextBlock
+            {
+                Text = $"· {stateLabel}",
+                FontSize = 11,
+                Foreground = (Brush)resources["YomoriTextSecondaryBrush"],
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+
+            var channelId = ch.Id;
+            var pill = new Button
+            {
+                Padding = new Thickness(10, 4, 10, 4),
+                CornerRadius = new CornerRadius(14),
+                Background = (Brush)resources["YomoriSurface2Brush"],
+                BorderBrush = (Brush)resources[connected ? "YomoriSuccessBrush" : "YomoriSemanticBorderBrush"],
+                BorderThickness = new Thickness(1),
+                Content = row,
+            };
+            ToolTipService.SetToolTip(pill, $"{ch.DisplayName}（{ch.Host} / {ch.User}）— 点击查看该通道画面");
+            pill.Click += (_, _) => VM.Navigate("channel:" + channelId);
+            HomeChannelStrip.Children.Add(pill);
+        }
+    }
+
     private void OnCardPointerEntered(object sender, RoutedEventArgs e)
     {
         if (sender is Button card)
@@ -169,7 +283,7 @@ public sealed partial class HomePage : Page
     {
         if (sender is Button card && card.FocusState == FocusState.Unfocused)
         {
-            card.Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"];
+            card.Background = (Brush)Application.Current.Resources["YomoriSurface1TranslucentBrush"];
         }
     }
 
@@ -186,7 +300,7 @@ public sealed partial class HomePage : Page
     {
         if (sender is Button card)
         {
-            card.BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"];
+            card.BorderBrush = (Brush)Application.Current.Resources["YomoriSemanticBorderBrush"];
             card.BorderThickness = new Thickness(1);
         }
     }

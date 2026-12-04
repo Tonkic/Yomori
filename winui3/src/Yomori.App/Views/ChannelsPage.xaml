@@ -54,23 +54,40 @@
                 </Grid.ColumnDefinitions>
 
                 <Button Grid.Column="0"
-                        x:Name="AddButton" Content="新建" Click="OnCreate"
+                        x:Name="AddButton" Click="OnCreate"
                         HorizontalAlignment="Stretch"
-                        ToolTipService.ToolTip="新建通道，或先建一个 Windows 本地账户：点开会先问本机有没有现成账户" />
+                        Style="{StaticResource AccentButtonStyle}"
+                        ToolTipService.ToolTip="新建通道，或先建一个 Windows 本地账户：点开会先问本机有没有现成账户">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon Glyph="&#xE710;" FontSize="12" />
+                        <TextBlock Text="新建" />
+                    </StackPanel>
+                </Button>
 
-                <Button Grid.Column="1" Content="删除" Click="OnRemoveChannel"
-                        HorizontalAlignment="Stretch" />
+                <Button Grid.Column="1" Click="OnRemoveChannel"
+                        Style="{StaticResource YomoriDangerOutlineButtonStyle}"
+                        HorizontalAlignment="Stretch">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon Glyph="&#xE74D;" FontSize="12" />
+                        <TextBlock Text="删除" />
+                    </StackPanel>
+                </Button>
             </Grid>
 
             <Border Grid.Row="2"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderBrush="{ThemeResource YomoriSemanticBorderBrush}"
                     BorderThickness="1"
                     CornerRadius="8"
-                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                    Background="{ThemeResource YomoriSurface1TranslucentBrush}">
                 <ListView x:Name="ChannelList"
                           ItemsSource="{x:Bind VM.Channels, Mode=OneWay}"
                           SelectedItem="{x:Bind VM.SelectedChannel, Mode=TwoWay}"
                           SelectionMode="Single">
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        </Style>
+                    </ListView.ItemContainerStyle>
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="models:RdpChannel">
                             <StackPanel Padding="4,6" Spacing="2">
