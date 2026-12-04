@@ -10,18 +10,20 @@
     x:Class="Yomori.Views.RdpMultiViewPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:views="using:Yomori.Views">
+    xmlns:views="using:Yomori.Views"
+    xmlns:yc="using:Yomori.Views.Controls">
 
-    <Grid Padding="16,12" RowSpacing="10">
+    <Grid Padding="22,8,22,18" RowSpacing="14">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" MinHeight="260" />
         </Grid.RowDefinitions>
 
-        <!-- ===== 头部：布局提示 + 说明与批量操作 ===== -->
+        <!-- ===== 极简头部 ===== -->
         <StackPanel Grid.Row="0" Spacing="6">
             <InfoBar x:Name="LayoutNoticeBar"
                      IsOpen="False"
+                     CornerRadius="12"
                      Severity="Informational"
                      IsClosable="True"
                      AutomationProperties.LiveSetting="Polite">
@@ -29,34 +31,33 @@
                     <Button x:Name="LayoutActionButton" Content="撤销" Click="OnUndoLayoutClicked" />
                 </InfoBar.ActionButton>
             </InfoBar>
-            <Border Padding="14,10" Style="{StaticResource YomoriCardStyle}">
             <Grid ColumnSpacing="12">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
-                <StackPanel Grid.Column="0" Spacing="3">
-                    <TextBlock Text="多画面" Style="{StaticResource SubtitleTextBlockStyle}" />
-                    <TextBlock x:Name="MultiViewHintText"
-                               Opacity="0.7" FontSize="12" TextWrapping="Wrap"
-                               Text="这里并列显示全部通道的画面；想单独看某一路，点左侧菜单里它自己的那一项。" />
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <TextBlock Text="同屏画面" Style="{StaticResource YomoriPageTitleStyle}" VerticalAlignment="Center" />
+                    <yc:HelpTip Title="多通道画面说明"
+                                Body="同屏并列监看全部通道画面；每格右上角可单独弹出为悬浮窗口、静音或锁定鼠标键盘。想单路全屏放大，可点击左侧「通道」下的具体通道名称。" />
+                    <TextBlock x:Name="MultiViewHintText" Visibility="Collapsed" />
                 </StackPanel>
 
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
                             VerticalAlignment="Center">
-                    <!-- M1：布局模式选择器（Flyout 在代码里建，避免具名资源连接方式错位）。 -->
                     <DropDownButton x:Name="LayoutButton"
-                                    Width="108" Height="32" Padding="8,0"
+                                    MinWidth="104" Height="32" Padding="12,0" CornerRadius="16"
                                     VerticalAlignment="Center">
-                        <TextBlock x:Name="LayoutButtonText" Text="布局：自动" VerticalAlignment="Center" />
+                        <TextBlock x:Name="LayoutButtonText" Text="布局：自动" FontSize="12.5" VerticalAlignment="Center" />
                     </DropDownButton>
-                    <Button x:Name="ConnectAllButton" Content="连接全部通道" Click="OnConnectAllClicked"
-                            ToolTipService.ToolTip="给还没画面的通道各建一条内嵌连接（只看画面，不下发任务）" />
-                    <Button x:Name="ChannelManagerButton" Content="通道管理…" Click="OnOpenChannelManagerClicked" />
+                    <Button x:Name="ConnectAllButton" Content="连接全部" Height="32" Padding="16,0" CornerRadius="16"
+                            Style="{StaticResource AccentButtonStyle}" Click="OnConnectAllClicked"
+                            ToolTipService.ToolTip="一键连接所有尚未建立画面的通道" />
+                    <Button x:Name="ChannelManagerButton" Content="通道设置" Height="32" Padding="14,0" CornerRadius="16"
+                            Click="OnOpenChannelManagerClicked" />
                 </StackPanel>
             </Grid>
-        </Border>
         </StackPanel>
 
         <!-- ===== 画面区：2×2 网格 ===== -->

@@ -169,6 +169,14 @@ public sealed partial class HomePage : Page
 
     private void OnOpenMultiView(object sender, RoutedEventArgs e) => VM.Navigate("channels");
 
+    private void OnHeroStartClicked(object sender, RoutedEventArgs e)
+    {
+        if (VM.CanStart)
+        {
+            VM.Start();
+        }
+    }
+
     private void OnVmPropertyChangedForHome(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (_isPageActive && e.PropertyName == nameof(MainViewModel.Channels))
@@ -194,20 +202,33 @@ public sealed partial class HomePage : Page
         HomeChannelStrip.Children.Clear();
         var resources = Application.Current.Resources;
 
+        if (HomeStep1MetaText is not null)
+        {
+            HomeStep1MetaText.Text = VM.Channels.Count == 0 ? "去新建" : $"{VM.Channels.Count} 条通道";
+        }
+        if (HomeStep2MetaText is not null)
+        {
+            var enabledTasks = 0;
+            foreach (var t in VM.Config.Tasks)
+            {
+                if (t.Enabled) enabledTasks++;
+            }
+            HomeStep2MetaText.Text = VM.Config.Tasks.Count == 0 ? "去添加" : $"{enabledTasks}/{VM.Config.Tasks.Count} 已启用";
+        }
+
         if (VM.Channels.Count == 0)
         {
             var emptyBtn = new Button
             {
-                Padding = new Thickness(10, 4, 10, 4),
-                CornerRadius = new CornerRadius(12),
-                Background = (Brush)resources["YomoriSurface2Brush"],
-                BorderBrush = (Brush)resources["YomoriSemanticBorderBrush"],
-                BorderThickness = new Thickness(1),
+                Padding = new Thickness(12, 4, 12, 4),
+                CornerRadius = new CornerRadius(14),
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF)),
+                BorderThickness = new Thickness(0),
                 Content = new TextBlock
                 {
-                    Text = "当前仅本地执行 · 点击新建后台会话通道",
+                    Text = "+ 新建后台通道",
                     FontSize = 12,
-                    Foreground = (Brush)resources["YomoriTextSecondaryBrush"],
+                    Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0xEE, 0xF8, 0xFA, 0xFC)),
                 },
             };
             emptyBtn.Click += OnOpenChannels;
@@ -224,7 +245,6 @@ public sealed partial class HomePage : Page
             var connecting = embedClient?.State == RdpClientState.Connecting
                              || mstscaxState == MstscaxSurfaceState.Connecting;
 
-            var stateLabel = connected ? "已连接" : connecting ? "连接中" : ch.Enabled ? "未连接" : "已停用";
             var dotBrushKey = connected
                 ? "YomoriSuccessBrush"
                 : connecting
@@ -244,28 +264,23 @@ public sealed partial class HomePage : Page
                 Text = ch.DisplayName,
                 FontSize = 12,
                 FontWeight = Microsoft.UI.Text.FontWeights.Medium,
-                Foreground = (Brush)resources["YomoriTextPrimaryBrush"],
-                VerticalAlignment = VerticalAlignment.Center,
-            });
-            row.Children.Add(new TextBlock
-            {
-                Text = $"· {stateLabel}",
-                FontSize = 11,
-                Foreground = (Brush)resources["YomoriTextSecondaryBrush"],
+                Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0xF2, 0xF8, 0xFA, 0xFC)),
                 VerticalAlignment = VerticalAlignment.Center,
             });
 
             var channelId = ch.Id;
             var pill = new Button
             {
-                Padding = new Thickness(10, 4, 10, 4),
+                Padding = new Thickness(11, 4, 11, 4),
                 CornerRadius = new CornerRadius(14),
-                Background = (Brush)resources["YomoriSurface2Brush"],
-                BorderBrush = (Brush)resources[connected ? "YomoriSuccessBrush" : "YomoriSemanticBorderBrush"],
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF)),
+                BorderBrush = new SolidColorBrush(connected
+                    ? Windows.UI.Color.FromArgb(0x88, 0x34, 0xD3, 0x99)
+                    : Windows.UI.Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF)),
                 BorderThickness = new Thickness(1),
                 Content = row,
             };
-            ToolTipService.SetToolTip(pill, $"{ch.DisplayName}（{ch.Host} / {ch.User}）— 点击查看该通道画面");
+            ToolTipService.SetToolTip(pill, $"{ch.DisplayName}（点击查看画面）");
             pill.Click += (_, _) => VM.Navigate("channel:" + channelId);
             HomeChannelStrip.Children.Add(pill);
         }

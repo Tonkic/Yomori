@@ -477,13 +477,7 @@ public sealed partial class SettingsPage : Page
         // 滑块对云母和亚克力都有效，只有纯色下不生效
         BackdropOpacitySlider.IsEnabled = usesBackdrop;
 
-        BackdropOpacityText.Text = usesBackdrop
-            ? opacity <= 0
-                ? $"{opacity}%（完全透出{(acrylic ? "桌面模糊" : "云母")}）"
-                : opacity >= 100
-                    ? $"{opacity}%（完全盖住，观感等同纯色）"
-                    : $"{opacity}%"
-            : $"{opacity}%（纯色模式下不生效）";
+        BackdropOpacityText.Text = $"{opacity}%";
 
         BackdropHintText.Text = !supported
             ? $"这台机器画不了{(acrylic ? "亚克力" : "云母")}（需要 Windows 11 22H2 及以上）："

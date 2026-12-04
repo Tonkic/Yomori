@@ -10,10 +10,10 @@
     xmlns:views="using:Yomori.Views">
 
     <Border x:Name="CellBorder"
-            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            Background="{ThemeResource YomoriSurface2Brush}"
+            BorderBrush="{ThemeResource YomoriSemanticBorderBrush}"
             BorderThickness="1"
-            CornerRadius="6">
+            CornerRadius="12">
         <Grid>
             <views:RdpView x:Name="SurfaceView"
                            HorizontalAlignment="Stretch"
@@ -226,21 +226,23 @@
                 </StackPanel>
             </Grid>
 
-            <!-- 无画面时的占位（按钮点一下就连） -->
-            <StackPanel x:Name="Placeholder"
-                        HorizontalAlignment="Center"
-                        VerticalAlignment="Center"
-                        Spacing="10"
-                        MaxWidth="420">
-                <TextBlock x:Name="PlaceholderText"
-                           TextWrapping="Wrap"
-                           TextAlignment="Center"
-                           Opacity="0.75" />
-                <Button x:Name="ConnectButton"
-                        Content="连接到这条通道"
-                        HorizontalAlignment="Center"
-                        Click="OnConnectClicked" />
-            </StackPanel>
+            <!-- 无画面时的极简占位：隐藏冗余说明，保留唯一连接胶囊按钮（覆盖底层 RdpView 默认文字） -->
+            <Border x:Name="Placeholder"
+                    Margin="0,42,0,0"
+                    Background="{ThemeResource YomoriSurface2Brush}">
+                <StackPanel HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            Spacing="10">
+                    <TextBlock x:Name="PlaceholderText" Visibility="Collapsed" />
+                    <Button x:Name="ConnectButton"
+                            Content="连接画面"
+                            CornerRadius="18"
+                            Padding="20,8"
+                            Style="{StaticResource AccentButtonStyle}"
+                            HorizontalAlignment="Center"
+                            Click="OnConnectClicked" />
+                </StackPanel>
+            </Border>
         </Grid>
     </Border>
 </UserControl>

@@ -1024,8 +1024,8 @@ public sealed partial class MainWindow : Window
     /// <summary>展开态宽度（与 XAML 里的初值保持一致）。</summary>
     private const double SideStatusExpandedWidth = 196;
 
-    /// <summary>收起态宽度：28 DIP 语义色竖条（色点 + 图标 + 竖排百分比 + 错误角标）。</summary>
-    private const double SideStatusCollapsedWidth = 28;
+    /// <summary>收起态宽度：0 DIP（完全收进顶栏状态胶囊，零视觉占位）。</summary>
+    private const double SideStatusCollapsedWidth = 0;
 
     /// <summary>
     /// 状态栏能显示的执行项目上限。通道配置本身的硬上限就是 8 条
@@ -1256,7 +1256,8 @@ public sealed partial class MainWindow : Window
         // "收起时 3/7、展开时 5/7" 这种对不上的情况。
         SideCollapsedRows.ItemsSource = SideStatusRows;
 
-        SetSideStatusCollapsed(VM.Config.Window.SidebarCollapsed, persist: false);
+        // 默认保持空闲态极简无侧栏（用户点顶栏状态胶囊可随时滑出）
+        SetSideStatusCollapsed(true, persist: false);
 
         _sideStatusTimer = DispatcherQueue.CreateTimer();
         _sideStatusTimer.Interval = TimeSpan.FromSeconds(1);
@@ -1549,13 +1550,13 @@ public sealed partial class MainWindow : Window
     /// <summary>把状态栏直接摆成某个终态（不带动画）。两套内容各留 Opacity=1。</summary>
     private void ApplySideStatusLayout(bool collapsed)
     {
+        SideStatusPanel.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
         SideStatusExpanded.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
-        SideStatusCollapsed.Visibility = collapsed ? Visibility.Visible : Visibility.Collapsed;
-        SideStatusPanel.Width = collapsed ? SideStatusCollapsedWidth : SideStatusExpandedWidth;
+        SideStatusCollapsed.Visibility = Visibility.Collapsed;
+        SideStatusPanel.Width = collapsed ? 0 : SideStatusExpandedWidth;
         SideStatusExpanded.Opacity = 1;
         SideStatusCollapsed.Opacity = 1;
 
-        // 外层网格同步：收起时状态列钉成 28 DIP，余量回流给内容区
         if (SideStatusPanel.Parent is Grid host && host.ColumnDefinitions.Count > 1 && !_isNarrowLayout)
         {
             host.ColumnDefinitions[1].Width = GridLength.Auto;
@@ -1585,6 +1586,11 @@ public sealed partial class MainWindow : Window
         // Stop 会把动画值释放回基础值，所以下面显式把两边的 Opacity 归 1 再重新淡出。
         _sideStatusBoard?.Stop();
         _sideStatusBoard = null;
+        if (!collapsed)
+        {
+            SideStatusPanel.Visibility = Visibility.Visible;
+            SideStatusExpanded.Visibility = Visibility.Visible;
+        }
         SideStatusExpanded.Opacity = 1;
         SideStatusCollapsed.Opacity = 1;
 
@@ -1799,6 +1805,13 @@ public sealed partial class MainWindow : Window
         SideDotActive.Visibility = anyActive ? Visibility.Visible : Visibility.Collapsed;
         SideDotAbnormal.Visibility = anyAbnormal ? Visibility.Visible : Visibility.Collapsed;
         SideDotIdle.Visibility = anyActive || anyAbnormal ? Visibility.Collapsed : Visibility.Visible;
+
+        if (TopStatusPillDot is not null && TopStatusPillText is not null)
+        {
+            TopStatusPillDot.Fill = (Brush)Application.Current.Resources[
+                anyAbnormal ? "YomoriDangerSemanticBrush" : anyActive || vm.IsRunning ? "YomoriUiAccentBrush" : "YomoriIdleDecorBrush"];
+            TopStatusPillText.Text = vm.IsRunning && total > 0 ? $"{statusText} · {done}/{total}" : statusText;
+        }
 
         RefreshSideAbnormalBox(vm);
 
@@ -2103,8 +2116,8 @@ public sealed partial class MainWindow : Window
         parent.MenuItems.Add(new NavigationViewItem
         {
             Tag = MultiViewTag,
-            Content = "多画面（全部通道）",
-            Icon = new SymbolIcon(Symbol.ViewAll),
+            Content = "同屏画面",
+            Icon = new FontIcon { Glyph = "\uE80A" },
         });
 
         foreach (var (id, name, tooltip) in entries)
@@ -2113,7 +2126,7 @@ public sealed partial class MainWindow : Window
             {
                 Tag = ChannelTagPrefix + id,
                 Content = name,
-                Icon = new SymbolIcon(Symbol.Link),
+                Icon = new FontIcon { Glyph = "\uE7F4" },
             };
 
             ToolTipService.SetToolTip(item, tooltip);
@@ -2124,8 +2137,8 @@ public sealed partial class MainWindow : Window
         parent.MenuItems.Add(new NavigationViewItem
         {
             Tag = ChannelMgmtTag,
-            Content = "通道管理…",
-            Icon = new SymbolIcon(Symbol.Setting),
+            Content = "通道设置",
+            Icon = new FontIcon { Glyph = "\uE713" },
         });
 
         // 重建会把原来的项对象整体换掉 → 选中态需按 tag 复原，
@@ -2705,65 +2718,70 @@ public sealed partial class MainWindow : Window
 
         if (dark)
         {
-            SetBrush(resources, "YomoriWindowBrush", 0xFF, 0x15, 0x16, 0x1A);
-            SetBrush(resources, "YomoriNavBrush", 0xFF, 0x12, 0x13, 0x17);
-            SetBrush(resources, "YomoriPageBrush", 0xFF, 0x19, 0x1B, 0x20);
-            SetBrush(resources, "YomoriSurface1Brush", 0xFF, 0x21, 0x24, 0x2C);
-            SetBrush(resources, "YomoriSurface1TranslucentBrush", 0xD4, 0x21, 0x24, 0x2D);
-            SetBrush(resources, "YomoriSurface2Brush", 0xFF, 0x2A, 0x2E, 0x39);
-            SetBrush(resources, "YomoriSurface3Brush", 0xFF, 0x34, 0x39, 0x47);
-            SetBrush(resources, "YomoriSemanticBorderBrush", 0x24, 0xFF, 0xFF, 0xFF);
-            SetBrush(resources, "YomoriAccentTintBrush", 0x24, 0x5C, 0xC8, 0xFF);
-            SetBrush(resources, "YomoriSuccessTintBrush", 0x24, 0x5E, 0xE0, 0x9B);
-            SetBrush(resources, "YomoriWarningTintBrush", 0x24, 0xFF, 0xC4, 0x57);
-            SetBrush(resources, "YomoriPurpleTintBrush", 0x26, 0xB4, 0x8E, 0xFF);
-            SetBrush(resources, "YomoriPurpleAccentBrush", 0xFF, 0xB4, 0x8E, 0xFF);
-            SetBrush(resources, "YomoriTextPrimaryBrush", 0xFF, 0xF5, 0xF7, 0xFA);
-            SetBrush(resources, "YomoriTextSecondaryBrush", 0xFF, 0xB2, 0xB8, 0xC6);
-            SetBrush(resources, "YomoriTextTertiaryBrush", 0xFF, 0x82, 0x89, 0x99);
-            SetBrush(resources, "YomoriTextIdleBrush", 0xFF, 0xA0, 0xA7, 0xB5);
-            SetBrush(resources, "YomoriIdleDecorBrush", 0xFF, 0x7E, 0x85, 0x94);
-            SetBrush(resources, "YomoriUiAccentBrush", 0xFF, 0x5C, 0xC8, 0xFF);
-            SetBrush(resources, "YomoriSuccessBrush", 0xFF, 0x5E, 0xE0, 0x9B);
-            SetBrush(resources, "YomoriStatusConnectedBrush", 0xFF, 0x5E, 0xE0, 0x9B);
-            SetBrush(resources, "YomoriWarningBrush", 0xFF, 0xFF, 0xC4, 0x57);
-            SetBrush(resources, "YomoriStatusBusyBrush", 0xFF, 0xFF, 0xC4, 0x57);
-            SetBrush(resources, "YomoriDangerSemanticBrush", 0xFF, 0xFF, 0x6E, 0x6E);
+            SetBrush(resources, "YomoriWindowBrush", 0xFF, 0x0D, 0x0F, 0x14);
+            SetBrush(resources, "YomoriNavBrush", 0xFF, 0x10, 0x13, 0x1A);
+            SetBrush(resources, "YomoriPageBrush", 0xFF, 0x0F, 0x12, 0x19);
+            SetBrush(resources, "YomoriSurface1Brush", 0xFF, 0x17, 0x1B, 0x24);
+            SetBrush(resources, "YomoriSurface1TranslucentBrush", 0xDC, 0x17, 0x1B, 0x24);
+            SetBrush(resources, "YomoriSurface2Brush", 0xFF, 0x1F, 0x24, 0x30);
+            SetBrush(resources, "YomoriSurface3Brush", 0xFF, 0x28, 0x2F, 0x3E);
+            SetBrush(resources, "YomoriSemanticBorderBrush", 0x1C, 0xFF, 0xFF, 0xFF);
+            SetBrush(resources, "YomoriSubtleDividerBrush", 0x12, 0xFF, 0xFF, 0xFF);
+            SetBrush(resources, "YomoriAccentTintBrush", 0x22, 0x4F, 0x8C, 0xFF);
+            SetBrush(resources, "YomoriSuccessTintBrush", 0x20, 0x34, 0xD3, 0x99);
+            SetBrush(resources, "YomoriWarningTintBrush", 0x20, 0xFB, 0xBF, 0x24);
+            SetBrush(resources, "YomoriPurpleTintBrush", 0x22, 0xA7, 0x8B, 0xFA);
+            SetBrush(resources, "YomoriPurpleAccentBrush", 0xFF, 0xA7, 0x8B, 0xFA);
+            SetBrush(resources, "YomoriTextPrimaryBrush", 0xFF, 0xF8, 0xFA, 0xFC);
+            SetBrush(resources, "YomoriTextSecondaryBrush", 0xFF, 0x9A, 0xA3, 0xB5);
+            SetBrush(resources, "YomoriTextTertiaryBrush", 0xFF, 0x69, 0x72, 0x85);
+            SetBrush(resources, "YomoriTextIdleBrush", 0xFF, 0x84, 0x8D, 0x9F);
+            SetBrush(resources, "YomoriIdleDecorBrush", 0xFF, 0x64, 0x6D, 0x80);
+            SetBrush(resources, "YomoriUiAccentBrush", 0xFF, 0x4F, 0x8C, 0xFF);
+            SetBrush(resources, "YomoriSuccessBrush", 0xFF, 0x34, 0xD3, 0x99);
+            SetBrush(resources, "YomoriStatusConnectedBrush", 0xFF, 0x34, 0xD3, 0x99);
+            SetBrush(resources, "YomoriWarningBrush", 0xFF, 0xFB, 0xBF, 0x24);
+            SetBrush(resources, "YomoriStatusBusyBrush", 0xFF, 0xFB, 0xBF, 0x24);
+            SetBrush(resources, "YomoriDangerSemanticBrush", 0xFF, 0xF8, 0x71, 0x71);
         }
         else
         {
-            SetBrush(resources, "YomoriWindowBrush", 0xFF, 0xF1, 0xF4, 0xF9);
-            SetBrush(resources, "YomoriNavBrush", 0xFF, 0xE8, 0xEC, 0xF3);
-            SetBrush(resources, "YomoriPageBrush", 0xFF, 0xF5, 0xF7, 0xFB);
+            SetBrush(resources, "YomoriWindowBrush", 0xFF, 0xF6, 0xF8, 0xFC);
+            SetBrush(resources, "YomoriNavBrush", 0xFF, 0xEE, 0xF2, 0xF8);
+            SetBrush(resources, "YomoriPageBrush", 0xFF, 0xF8, 0xFA, 0xFD);
             SetBrush(resources, "YomoriSurface1Brush", 0xFF, 0xFF, 0xFF, 0xFF);
-            SetBrush(resources, "YomoriSurface1TranslucentBrush", 0xE6, 0xFF, 0xFF, 0xFF);
-            SetBrush(resources, "YomoriSurface2Brush", 0xFF, 0xEE, 0xF2, 0xF8);
-            SetBrush(resources, "YomoriSurface3Brush", 0xFF, 0xE1, 0xE7, 0xF2);
-            SetBrush(resources, "YomoriSemanticBorderBrush", 0x16, 0x00, 0x00, 0x00);
-            SetBrush(resources, "YomoriAccentTintBrush", 0x16, 0x00, 0x67, 0xC0);
-            SetBrush(resources, "YomoriSuccessTintBrush", 0x16, 0x0F, 0x7B, 0x0F);
-            SetBrush(resources, "YomoriWarningTintBrush", 0x18, 0x9D, 0x5D, 0x00);
-            SetBrush(resources, "YomoriPurpleTintBrush", 0x18, 0x6B, 0x46, 0xC1);
-            SetBrush(resources, "YomoriPurpleAccentBrush", 0xFF, 0x6B, 0x46, 0xC1);
-            SetBrush(resources, "YomoriTextPrimaryBrush", 0xFF, 0x16, 0x18, 0x1E);
-            SetBrush(resources, "YomoriTextSecondaryBrush", 0xFF, 0x50, 0x56, 0x64);
-            SetBrush(resources, "YomoriTextTertiaryBrush", 0xFF, 0x6E, 0x75, 0x85);
-            SetBrush(resources, "YomoriTextIdleBrush", 0xFF, 0x5A, 0x61, 0x70);
-            SetBrush(resources, "YomoriIdleDecorBrush", 0xFF, 0x88, 0x90, 0xA0);
-            SetBrush(resources, "YomoriUiAccentBrush", 0xFF, 0x00, 0x67, 0xC0);
-            SetBrush(resources, "YomoriSuccessBrush", 0xFF, 0x0F, 0x7B, 0x0F);
-            SetBrush(resources, "YomoriStatusConnectedBrush", 0xFF, 0x0F, 0x7B, 0x0F);
-            SetBrush(resources, "YomoriWarningBrush", 0xFF, 0x9D, 0x5D, 0x00);
-            SetBrush(resources, "YomoriStatusBusyBrush", 0xFF, 0x9D, 0x5D, 0x00);
-            SetBrush(resources, "YomoriDangerSemanticBrush", 0xFF, 0xC4, 0x2B, 0x1C);
+            SetBrush(resources, "YomoriSurface1TranslucentBrush", 0xF0, 0xFF, 0xFF, 0xFF);
+            SetBrush(resources, "YomoriSurface2Brush", 0xFF, 0xF1, 0xF5, 0xFB);
+            SetBrush(resources, "YomoriSurface3Brush", 0xFF, 0xE5, 0xEC, 0xF6);
+            SetBrush(resources, "YomoriSemanticBorderBrush", 0x14, 0x0F, 0x17, 0x2A);
+            SetBrush(resources, "YomoriSubtleDividerBrush", 0x0E, 0x0F, 0x17, 0x2A);
+            SetBrush(resources, "YomoriAccentTintBrush", 0x14, 0x25, 0x63, 0xEB);
+            SetBrush(resources, "YomoriSuccessTintBrush", 0x14, 0x05, 0x96, 0x69);
+            SetBrush(resources, "YomoriWarningTintBrush", 0x16, 0xD9, 0x77, 0x06);
+            SetBrush(resources, "YomoriPurpleTintBrush", 0x14, 0x7C, 0x3A, 0xED);
+            SetBrush(resources, "YomoriPurpleAccentBrush", 0xFF, 0x7C, 0x3A, 0xED);
+            SetBrush(resources, "YomoriTextPrimaryBrush", 0xFF, 0x0F, 0x17, 0x2A);
+            SetBrush(resources, "YomoriTextSecondaryBrush", 0xFF, 0x52, 0x60, 0x75);
+            SetBrush(resources, "YomoriTextTertiaryBrush", 0xFF, 0x7B, 0x88, 0x9D);
+            SetBrush(resources, "YomoriTextIdleBrush", 0xFF, 0x64, 0x74, 0x8B);
+            SetBrush(resources, "YomoriIdleDecorBrush", 0xFF, 0x94, 0xA3, 0xB8);
+            SetBrush(resources, "YomoriUiAccentBrush", 0xFF, 0x25, 0x63, 0xEB);
+            SetBrush(resources, "YomoriSuccessBrush", 0xFF, 0x05, 0x96, 0x69);
+            SetBrush(resources, "YomoriStatusConnectedBrush", 0xFF, 0x05, 0x96, 0x69);
+            SetBrush(resources, "YomoriWarningBrush", 0xFF, 0xD9, 0x77, 0x06);
+            SetBrush(resources, "YomoriStatusBusyBrush", 0xFF, 0xD9, 0x77, 0x06);
+            SetBrush(resources, "YomoriDangerSemanticBrush", 0xFF, 0xDC, 0x26, 0x26);
         }
     }
 
     private void SyncToolbarContextualButtons()
     {
-        var isPaused = VM.IsRunning && !VM.CanPause;
-        PauseButton.Visibility = isPaused ? Visibility.Collapsed : Visibility.Visible;
+        var running = VM.IsRunning;
+        var isPaused = running && !VM.CanPause;
+        StartButton.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
+        PauseButton.Visibility = running && !isPaused ? Visibility.Visible : Visibility.Collapsed;
         ResumeButton.Visibility = isPaused ? Visibility.Visible : Visibility.Collapsed;
+        StopButton.Visibility = running || VM.CanStop ? Visibility.Visible : Visibility.Collapsed;
         CancelShutdownButton.Visibility = VM.Config.ShutdownAfterDone ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -2776,11 +2794,10 @@ public sealed partial class MainWindow : Window
         if (server is null || !server.IsEnabled)
         {
             McpStatusDot.Fill = (Brush)resources["YomoriIdleDecorBrush"];
-            McpStatusGlyph.Glyph = "\uE968";
-            McpStatusText.Text = "MCP · 已禁用";
+            McpStatusText.Text = "MCP";
             McpStatusButton.BorderBrush = (Brush)resources["YomoriSemanticBorderBrush"];
             McpFlyoutModeBadge.Text = "已禁用";
-            McpFlyoutEndpointText.Text = "已通过环境变量停用";
+            McpFlyoutEndpointText.Text = "已停用";
             McpFlyoutLeaseText.Text = "主控内嵌 MCP 服务未开启。";
             McpReleaseLeaseButton.IsEnabled = false;
             return;
@@ -2792,11 +2809,10 @@ public sealed partial class MainWindow : Window
         if (!snap.IsStarted)
         {
             McpStatusDot.Fill = (Brush)resources["YomoriDangerSemanticBrush"];
-            McpStatusGlyph.Glyph = "\uEA39";
-            McpStatusText.Text = $"MCP · 离线 :{snap.Port}";
+            McpStatusText.Text = "MCP 离线";
             McpStatusButton.BorderBrush = (Brush)resources["YomoriDangerSemanticBrush"];
             McpFlyoutModeBadge.Text = "离线";
-            McpFlyoutLeaseText.Text = "端口监听未建立（可能已被其他主控实例占用），详见运行日志。";
+            McpFlyoutLeaseText.Text = "端口监听未建立，详见日志。";
             McpReleaseLeaseButton.IsEnabled = false;
             return;
         }
@@ -2807,32 +2823,30 @@ public sealed partial class MainWindow : Window
                 string.Equals(c.Id, snap.LeaseChannelId, StringComparison.OrdinalIgnoreCase))?.DisplayName
                 ?? snap.LeaseChannelId;
             McpStatusDot.Fill = (Brush)resources["YomoriWarningBrush"];
-            McpStatusGlyph.Glyph = "\uE72E";
-            McpStatusText.Text = $"MCP · 接管中 ({channelLabel} · {snap.LeaseRemainingSeconds}s)";
+            McpStatusText.Text = $"MCP 接管中 ({snap.LeaseRemainingSeconds}s)";
             McpStatusButton.BorderBrush = (Brush)resources["YomoriWarningBrush"];
-            McpFlyoutModeBadge.Text = "控制租约活动中";
-            McpFlyoutLeaseText.Text = $"AI 当前持有通道「{channelLabel}」的键鼠控制租约，剩余约 {snap.LeaseRemainingSeconds} 秒。为避免抢焦点，请勿同时手动点击该画面；如需人工接管可立即释放。";
+            McpFlyoutModeBadge.Text = "控制中";
+            McpFlyoutLeaseText.Text = $"正在接管「{channelLabel}」（剩余 {snap.LeaseRemainingSeconds}s）。如需手动操作请先释放租约。";
             McpReleaseLeaseButton.IsEnabled = true;
             return;
         }
 
         McpReleaseLeaseButton.IsEnabled = false;
-        McpStatusGlyph.Glyph = "\uE968";
         McpStatusButton.BorderBrush = (Brush)resources["YomoriSemanticBorderBrush"];
 
         if (snap.InputTokenConfigured)
         {
             McpStatusDot.Fill = (Brush)resources["YomoriUiAccentBrush"];
-            McpStatusText.Text = $"MCP · 就绪 :{snap.Port}";
+            McpStatusText.Text = "MCP";
             McpFlyoutModeBadge.Text = "可读写";
-            McpFlyoutLeaseText.Text = "已配置写令牌，当前无活动控制租约（AI 操作键鼠前须先申请短期租约）。";
+            McpFlyoutLeaseText.Text = "服务在线，当前无活动控制租约。";
         }
         else
         {
             McpStatusDot.Fill = (Brush)resources["YomoriSuccessBrush"];
-            McpStatusText.Text = $"MCP · 只读 :{snap.Port}";
-            McpFlyoutModeBadge.Text = "只读观察";
-            McpFlyoutLeaseText.Text = "未配置 YOMORI_MCP_TOKEN，仅开放状态与内嵌画面只读获取，所有键鼠写请求均安全拒绝。";
+            McpStatusText.Text = "MCP";
+            McpFlyoutModeBadge.Text = "只读";
+            McpFlyoutLeaseText.Text = "仅开放状态与内嵌画面只读观察。";
         }
     }
 
@@ -2862,8 +2876,8 @@ public sealed partial class MainWindow : Window
         {
             var dark = RootGrid.ActualTheme == ElementTheme.Dark;
             RootGrid.Background = new SolidColorBrush(dark
-                ? Color.FromArgb(0xFF, 0x15, 0x16, 0x1A)
-                : Color.FromArgb(0xFF, 0xF1, 0xF4, 0xF9));
+                ? Color.FromArgb(0xFF, 0x0D, 0x0F, 0x14)
+                : Color.FromArgb(0xFF, 0xF6, 0xF8, 0xFC));
         }
 
         RenderTargetBitmap rtb;

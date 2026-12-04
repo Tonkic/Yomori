@@ -3,371 +3,289 @@
     x:Class="Yomori.Views.ChannelsPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:controls="using:CommunityToolkit.WinUI.Controls"
     xmlns:models="using:Yomori.Models"
     xmlns:services="using:Yomori.Services"
-    xmlns:views="using:Yomori.Views">
+    xmlns:views="using:Yomori.Views"
+    xmlns:yc="using:Yomori.Views.Controls">
 
-    <Grid Padding="14,8,14,12" ColumnSpacing="14" RowSpacing="10">
+    <!-- 极简通道设置页：所有说明收进 ? 气泡，指令桥折叠进高级选项，保留 EmbedCard 为根 Grid 直接子元素 -->
+    <Grid Padding="22,8,22,18" ColumnSpacing="20">
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="280" />
+            <ColumnDefinition Width="256" />
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
-        <Grid.RowDefinitions>
-            <RowDefinition Height="*" />
-        </Grid.RowDefinitions>
 
-        <!-- ===== 左列：悬浮通道选择面板 ===== -->
-        <Border Grid.Row="0" Grid.Column="0"
+        <!-- ===== 左列：极简通道列表 ===== -->
+        <Border Grid.Column="0"
                 Padding="14"
-                CornerRadius="12"
+                CornerRadius="16"
                 Background="{ThemeResource YomoriSurface1TranslucentBrush}"
                 BorderBrush="{ThemeResource YomoriSemanticBorderBrush}"
                 BorderThickness="1">
-            <Grid RowSpacing="10">
+            <Grid RowSpacing="12">
                 <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
-                <StackPanel Grid.Row="0" Spacing="2">
-                    <TextBlock Text="远程与本机副会话" Style="{StaticResource YomoriSectionEyebrowStyle}" />
-                    <TextBlock Text="通道列表" Style="{StaticResource YomoriColumnTitleStyle}" />
-                </StackPanel>
-
-                <Grid Grid.Row="1" ColumnSpacing="8">
+                <Grid Grid.Row="0" ColumnSpacing="6">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-
-                    <Button Grid.Column="0"
-                            x:Name="AddButton" Click="OnCreate"
-                            HorizontalAlignment="Stretch"
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <TextBlock Text="通道" Style="{StaticResource YomoriColumnTitleStyle}" VerticalAlignment="Center" />
+                        <yc:HelpTip Title="多会话通道规则"
+                                    Body="每条通道绑定一个独立的目标 Windows 账户与登录密码。多条通道并行执行，同一台电脑的不同通道请使用不同账户。" />
+                    </StackPanel>
+                    <Button Grid.Column="1" x:Name="AddButton" Click="OnCreate"
+                            Height="32" Padding="12,0" CornerRadius="16"
                             Style="{StaticResource AccentButtonStyle}"
-                            ToolTipService.ToolTip="新建通道，或先建一个 Windows 本地账户">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <FontIcon Glyph="&#xE710;" FontSize="12" />
-                            <TextBlock Text="新建通道" />
+                            ToolTipService.ToolTip="新建通道或创建本机副账户">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <FontIcon Glyph="&#xE710;" FontSize="11" />
+                            <TextBlock Text="新建" FontSize="12.5" FontWeight="SemiBold" />
                         </StackPanel>
                     </Button>
-
-                    <Button Grid.Column="1" Click="OnRemoveChannel"
-                            Style="{StaticResource YomoriDangerOutlineButtonStyle}"
-                            HorizontalAlignment="Stretch">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <FontIcon Glyph="&#xE74D;" FontSize="12" />
-                            <TextBlock Text="删除" />
-                        </StackPanel>
+                    <Button Grid.Column="2" Click="OnRemoveChannel"
+                            Width="32" Height="32" Padding="0" CornerRadius="16"
+                            Style="{StaticResource YomoriIconButtonStyle}"
+                            ToolTipService.ToolTip="删除当前选中通道">
+                        <FontIcon Glyph="&#xE74D;" FontSize="13" Foreground="{ThemeResource YomoriDangerSemanticBrush}" />
                     </Button>
                 </Grid>
 
-                <Border Grid.Row="2"
-                        BorderBrush="{ThemeResource YomoriSemanticBorderBrush}"
-                        BorderThickness="1"
-                        CornerRadius="10"
-                        Background="{ThemeResource YomoriSurface2Brush}">
-                    <ListView x:Name="ChannelList"
-                              Padding="6"
-                              ItemsSource="{x:Bind VM.Channels, Mode=OneWay}"
-                              SelectedItem="{x:Bind VM.SelectedChannel, Mode=TwoWay}"
-                              SelectionMode="Single">
-                        <ListView.ItemContainerStyle>
-                            <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
-                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                                <Setter Property="Margin" Value="0,2" />
-                                <Setter Property="CornerRadius" Value="8" />
-                            </Style>
-                        </ListView.ItemContainerStyle>
-                        <ListView.ItemTemplate>
-                            <DataTemplate x:DataType="models:RdpChannel">
-                                <Grid Padding="4,6" ColumnSpacing="10">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <Border Grid.Column="0" Width="34" Height="34" CornerRadius="8"
-                                            Background="{ThemeResource YomoriAccentTintBrush}">
-                                        <FontIcon Glyph="&#xE836;" FontSize="15"
-                                                  Foreground="{ThemeResource YomoriUiAccentBrush}"
-                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                    </Border>
-                                    <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                                        <TextBlock Text="{x:Bind Name, Mode=OneWay}" FontWeight="SemiBold" FontSize="13.5"
-                                                   TextTrimming="CharacterEllipsis" />
-                                        <TextBlock Text="{x:Bind ListSubtitle, Mode=OneWay}"
-                                                   Foreground="{ThemeResource YomoriTextSecondaryBrush}" FontSize="11.5"
-                                                   TextTrimming="CharacterEllipsis" />
-                                    </StackPanel>
-                                </Grid>
-                            </DataTemplate>
-                        </ListView.ItemTemplate>
-                    </ListView>
-                </Border>
+                <ListView x:Name="ChannelList" Grid.Row="1"
+                          Padding="0"
+                          ItemsSource="{x:Bind VM.Channels, Mode=OneWay}"
+                          SelectedItem="{x:Bind VM.SelectedChannel, Mode=TwoWay}"
+                          SelectionMode="Single">
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            <Setter Property="Margin" Value="0,2" />
+                            <Setter Property="CornerRadius" Value="10" />
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                    <ListView.ItemTemplate>
+                        <DataTemplate x:DataType="models:RdpChannel">
+                            <StackPanel Padding="4,7" Spacing="2">
+                                <TextBlock Text="{x:Bind Name, Mode=OneWay}" FontWeight="SemiBold" FontSize="13.5"
+                                           TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{x:Bind ListSubtitle, Mode=OneWay}"
+                                           Foreground="{ThemeResource YomoriTextTertiaryBrush}" FontSize="11.5"
+                                           TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
 
-                <StackPanel Grid.Row="3" Spacing="8">
+                <StackPanel Grid.Row="2" Spacing="8">
                     <InfoBar x:Name="ChannelEmptyBar"
-                             IsOpen="False"
-                             IsClosable="True"
-                             Severity="Informational"
-                             Title="还没有配置通道"
-                             Message="新建一条通道后即可编排多会话任务。">
+                             IsOpen="False" IsClosable="True" CornerRadius="10"
+                             Severity="Informational" Title="暂无通道"
+                             Message="点右上角「新建」添加第一条后台通道。">
                         <InfoBar.ActionButton>
                             <Button Content="新建" Click="OnCreate" />
                         </InfoBar.ActionButton>
                     </InfoBar>
 
-                    <Expander Header="了解通道 · 并发规则" IsExpanded="False" HorizontalAlignment="Stretch"
-                              HorizontalContentAlignment="Stretch">
-                        <StackPanel Spacing="6">
-                            <TextBlock TextWrapping="Wrap"
-                                       Foreground="{ThemeResource YomoriTextSecondaryBrush}" FontSize="12"
-                                       Text="一条通道对应一个独立目标账户、凭据与指令桥目录。多条通道并行执行，单条通道内按顺序执行。" />
-                            <TextBlock TextWrapping="Wrap"
-                                       Foreground="{ThemeResource YomoriTextSecondaryBrush}" FontSize="12"
-                                       Text="同一台机器的多条通道请绑定不同 Windows 账户，避免争抢同一个远程会话。" />
-                        </StackPanel>
-                    </Expander>
-
-                    <Button HorizontalAlignment="Stretch" Click="OnOpenTasks">
+                    <Button HorizontalAlignment="Stretch" CornerRadius="10" Click="OnOpenTasks">
                         <StackPanel Orientation="Horizontal" Spacing="6">
-                            <FontIcon Glyph="&#xE762;" FontSize="13" />
-                            <TextBlock Text="前往任务编排页分配队列" />
+                            <TextBlock Text="下一步：去编排任务" FontSize="12.5" />
+                            <FontIcon Glyph="&#xE76C;" FontSize="11" />
                         </StackPanel>
                     </Button>
                 </StackPanel>
             </Grid>
         </Border>
 
-        <!-- ===== 右列：Fluent SettingsCard 通道配置表单 ===== -->
-        <ScrollViewer Grid.Row="0" Grid.Column="1" Padding="2,2,8,12"
+        <!-- ===== 右列：极简分组通道配置 ===== -->
+        <ScrollViewer Grid.Column="1" Padding="2,0,10,16"
                       HorizontalScrollBarVisibility="Disabled"
                       HorizontalContentAlignment="Stretch"
                       VerticalScrollBarVisibility="Auto">
-            <StackPanel Spacing="12" MaxWidth="940" HorizontalAlignment="Stretch">
+            <StackPanel Spacing="16" MaxWidth="740" HorizontalAlignment="Left" Width="720">
 
-                <!-- 顶部通道身份卡 + 立即保存 -->
-                <Border Padding="18,14"
-                        CornerRadius="12"
-                        Background="{ThemeResource YomoriSurface1TranslucentBrush}"
-                        BorderBrush="{ThemeResource YomoriSemanticBorderBrush}"
-                        BorderThickness="1">
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <Border Grid.Column="0" Width="40" Height="40" CornerRadius="10"
-                                Background="{ThemeResource YomoriSuccessTintBrush}">
-                            <FontIcon Glyph="&#xE774;" FontSize="18"
-                                      Foreground="{ThemeResource YomoriStatusConnectedBrush}"
-                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                <!-- 顶部标题 + 保存动作 -->
+                <Grid Margin="4,2,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                        <TextBlock Text="通道配置" Style="{StaticResource YomoriPageTitleStyle}" VerticalAlignment="Center" />
+                        <TextBlock x:Name="ChannelEditorHint" VerticalAlignment="Center"
+                                   Foreground="{ThemeResource YomoriTextTertiaryBrush}" FontSize="12.5" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                        <TextBlock x:Name="SaveStatusText" VerticalAlignment="Center"
+                                   Foreground="{ThemeResource YomoriSuccessBrush}" FontSize="12" FontWeight="SemiBold"
+                                   Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
+                        <Button Click="OnSaveChannelEdits" Height="34" Padding="18,0" CornerRadius="17"
+                                Style="{StaticResource AccentButtonStyle}">
+                            <TextBlock Text="保存" FontWeight="SemiBold" />
+                        </Button>
+                    </StackPanel>
+                </Grid>
+
+                <!-- 编辑表单（保持 x:Name="ChannelEditorCard"） -->
+                <StackPanel x:Name="ChannelEditorCard" Spacing="16">
+
+                    <!-- 分组 1：目标与分辨率 -->
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="连接目标" Style="{StaticResource YomoriSectionEyebrowStyle}" />
+                        <Border Padding="0" Style="{StaticResource YomoriCardStyle}">
+                            <StackPanel>
+                                <Grid Style="{StaticResource YomoriSettingRowStyle}">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="显示名称" Style="{StaticResource YomoriBodyStyle}" VerticalAlignment="Center" />
+                                    <TextBox Grid.Column="1" Width="250" PlaceholderText="留空按账户名自动命名"
+                                             Text="{x:Bind VM.SelectedChannel.Name, Mode=TwoWay}"
+                                             LostFocus="OnChannelFieldLostFocus" />
+                                </Grid>
+                                <Border Style="{StaticResource YomoriRowDividerStyle}" />
+
+                                <Grid Style="{StaticResource YomoriSettingRowStyle}">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                        <TextBlock Text="主机地址" Style="{StaticResource YomoriBodyStyle}" VerticalAlignment="Center" />
+                                        <yc:HelpTip Title="本机环回与远端地址" Body="连接本机另一个 Windows 账户固定使用 127.0.0.2（RDP 不允许自连 127.0.0.1）；连接另一台电脑填对方 IP 或 IP:端口。" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                                        <TextBox x:Name="ChannelHostBox" Width="184" PlaceholderText="127.0.0.2"
+                                                 Text="{x:Bind VM.SelectedChannel.Host, Mode=TwoWay}"
+                                                 LostFocus="OnChannelFieldLostFocus" />
+                                        <Button Content="本机" Click="OnUseLocalHost" />
+                                    </StackPanel>
+                                </Grid>
+                                <Border Style="{StaticResource YomoriRowDividerStyle}" />
+
+                                <Grid Style="{StaticResource YomoriSettingRowStyle}">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                        <TextBlock Text="系统账户" Style="{StaticResource YomoriBodyStyle}" VerticalAlignment="Center" />
+                                        <yc:HelpTip x:Name="AccountHelpTip" Title="目标账户选择" Body="本机通道直接从下拉列表选择已启用的本地账户；远程主机手动输入对方账户名。" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                                        <ComboBox x:Name="ChannelUserBox" Width="184" PlaceholderText="选择账户"
+                                                  DisplayMemberPath="Name" SelectedValuePath="Name"
+                                                  SelectionChanged="OnChannelUserSelected" />
+                                        <TextBox x:Name="ChannelUserTextBox" Width="184" Visibility="Collapsed"
+                                                 PlaceholderText="例如 Player2"
+                                                 Text="{x:Bind VM.SelectedChannel.User, Mode=TwoWay}"
+                                                 LostFocus="OnChannelFieldLostFocus" />
+                                        <Button Width="32" Height="32" Padding="0" Style="{StaticResource YomoriIconButtonStyle}"
+                                                Click="OnRefreshLocalUsers" ToolTipService.ToolTip="重新扫描本机账户">
+                                            <FontIcon Glyph="&#xE72C;" FontSize="13" />
+                                        </Button>
+                                    </StackPanel>
+                                </Grid>
+                                <TextBlock x:Name="ChannelUserHint" Visibility="Collapsed" Margin="18,0,18,6"
+                                           FontSize="11.5" TextWrapping="Wrap" Foreground="{ThemeResource YomoriTextTertiaryBrush}" />
+                                <Border Style="{StaticResource YomoriRowDividerStyle}" />
+
+                                <Grid Style="{StaticResource YomoriSettingRowStyle}">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                        <TextBlock Text="画面分辨率" Style="{StaticResource YomoriBodyStyle}" VerticalAlignment="Center" />
+                                        <yc:HelpTip Title="推荐分辨率" Body="建议保持 1920 × 1080，以确保游戏助手图像识别模板 1:1 匹配。" />
+                                    </StackPanel>
+                                    <ComboBox Grid.Column="1" Width="250"
+                                              ItemsSource="{x:Bind VM.ResolutionItems}"
+                                              DisplayMemberPath="Value" SelectedValuePath="Key"
+                                              SelectedValue="{x:Bind VM.ChannelResolutionKey, Mode=TwoWay}" />
+                                </Grid>
+                            </StackPanel>
                         </Border>
-                        <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                            <TextBlock Text="通道连接与凭据配置" Style="{StaticResource YomoriColumnTitleStyle}" />
-                            <TextBlock x:Name="ChannelEditorHint"
-                                       Foreground="{ThemeResource YomoriTextSecondaryBrush}" FontSize="12" TextWrapping="Wrap" />
-                        </StackPanel>
-                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                            <TextBlock x:Name="SaveStatusText" VerticalAlignment="Center"
-                                       Foreground="{ThemeResource YomoriStatusConnectedBrush}" FontSize="12" FontWeight="SemiBold"
-                                       TextWrapping="NoWrap" Visibility="Collapsed"
-                                       AutomationProperties.LiveSetting="Polite" />
-                            <Button Click="OnSaveChannelEdits" Style="{StaticResource AccentButtonStyle}">
-                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <FontIcon Glyph="&#xE74E;" FontSize="13" />
-                                    <TextBlock Text="立即保存" />
-                                </StackPanel>
-                            </Button>
-                        </StackPanel>
-                    </Grid>
-                </Border>
-
-                <!-- 通道编辑组（保持 x:Name="ChannelEditorCard" 以兼容选中切换入场动画与禁用态） -->
-                <StackPanel x:Name="ChannelEditorCard" Spacing="14">
-
-                    <!-- 分组 1：目标主机与账户 -->
-                    <StackPanel Spacing="4">
-                        <TextBlock Text="连接目标与显示" Style="{StaticResource YomoriGroupTitleStyle}" Margin="4,0,0,4" />
-
-                        <controls:SettingsCard Header="通道显示名称"
-                                               Description="留空时将按目标账户名自动生成易读标签">
-                            <controls:SettingsCard.HeaderIcon>
-                                <FontIcon Glyph="&#xE8AC;" />
-                            </controls:SettingsCard.HeaderIcon>
-                            <TextBox Width="240"
-                                     PlaceholderText="例如 1 号机 · Player2"
-                                     Text="{x:Bind VM.SelectedChannel.Name, Mode=TwoWay}"
-                                     LostFocus="OnChannelFieldLostFocus" />
-                        </controls:SettingsCard>
-
-                        <controls:SettingsCard Header="目标主机地址"
-                                               Description="本机副会话使用 127.0.0.2 环回别名；远端可填 IP:端口">
-                            <controls:SettingsCard.HeaderIcon>
-                                <FontIcon Glyph="&#xE968;" />
-                            </controls:SettingsCard.HeaderIcon>
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <TextBox x:Name="ChannelHostBox"
-                                         Width="180"
-                                         PlaceholderText="127.0.0.2"
-                                         Text="{x:Bind VM.SelectedChannel.Host, Mode=TwoWay}"
-                                         LostFocus="OnChannelFieldLostFocus" />
-                                <Button Content="填本机" Click="OnUseLocalHost"
-                                        ToolTipService.ToolTip="填入 127.0.0.2（本机副会话环回别名）" />
-                            </StackPanel>
-                        </controls:SettingsCard>
-
-                        <controls:SettingsCard Header="目标系统账户"
-                                               Description="本机通道从扫描结果选择可用账户；远程主机直接填写账户名">
-                            <controls:SettingsCard.HeaderIcon>
-                                <FontIcon Glyph="&#xE77B;" />
-                            </controls:SettingsCard.HeaderIcon>
-                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                <ComboBox x:Name="ChannelUserBox"
-                                          Width="180"
-                                          PlaceholderText="选择本机账户"
-                                          DisplayMemberPath="Name"
-                                          SelectedValuePath="Name"
-                                          SelectionChanged="OnChannelUserSelected" />
-
-                                <TextBox x:Name="ChannelUserTextBox"
-                                         Width="180"
-                                         Visibility="Collapsed"
-                                         PlaceholderText="例如 Player2"
-                                         Text="{x:Bind VM.SelectedChannel.User, Mode=TwoWay}"
-                                         LostFocus="OnChannelFieldLostFocus" />
-
-                                <Button Content="刷新账户" Click="OnRefreshLocalUsers"
-                                        ToolTipService.ToolTip="只读重新扫描本机可用账户" />
-                            </StackPanel>
-                        </controls:SettingsCard>
-
-                        <TextBlock x:Name="ChannelUserHint"
-                                   Margin="8,2,8,2"
-                                   Visibility="Collapsed"
-                                   TextWrapping="Wrap" FontSize="12"
-                                   Foreground="{ThemeResource YomoriTextSecondaryBrush}" />
-
-                        <controls:SettingsCard Header="远程桌面窗口尺寸"
-                                               Description="指定该通道连接时协商的桌面分辨率（推荐 1920×1080）">
-                            <controls:SettingsCard.HeaderIcon>
-                                <FontIcon Glyph="&#xE7F4;" />
-                            </controls:SettingsCard.HeaderIcon>
-                            <ComboBox Width="240"
-                                      ItemsSource="{x:Bind VM.ResolutionItems}"
-                                      DisplayMemberPath="Value"
-                                      SelectedValuePath="Key"
-                                      SelectedValue="{x:Bind VM.ChannelResolutionKey, Mode=TwoWay}" />
-                        </controls:SettingsCard>
                     </StackPanel>
 
-                    <!-- 分组 2：安全凭据与授权 -->
-                    <StackPanel Spacing="4">
-                        <TextBlock Text="安全凭据与本机授权" Style="{StaticResource YomoriGroupTitleStyle}" Margin="4,0,0,4" />
+                    <!-- 分组 2：凭据 -->
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="凭据与授权" Style="{StaticResource YomoriSectionEyebrowStyle}" />
+                        <Border Padding="0" Style="{StaticResource YomoriCardStyle}">
+                            <StackPanel>
+                                <Grid Style="{StaticResource YomoriSettingRowStyle}">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                        <TextBlock Text="登录密码" Style="{StaticResource YomoriBodyStyle}" VerticalAlignment="Center" />
+                                        <yc:HelpTip Title="凭据安全存储" Body="密码仅加密存入 Windows 凭据管理器（绝不写入 config.json）。本机账户保存凭据时会顺带核验 Administrators 组权限。" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                                        <PasswordBox x:Name="ChannelPasswordInput" Width="160" PlaceholderText="输入密码" PasswordChar="●" />
+                                        <Button Content="保存凭据" Style="{StaticResource AccentButtonStyle}" Click="OnSaveChannelCredential" />
+                                        <Button Content="清除" Style="{StaticResource YomoriDangerOutlineButtonStyle}" Click="OnClearChannelCredential" />
+                                    </StackPanel>
+                                </Grid>
+                                <Border Style="{StaticResource YomoriRowDividerStyle}" />
 
-                        <controls:SettingsCard Header="Windows 登录密码"
-                                               Description="加密存入凭据管理器，不写入 config.json">
-                            <controls:SettingsCard.HeaderIcon>
-                                <FontIcon Glyph="&#xE8D7;" />
-                            </controls:SettingsCard.HeaderIcon>
-                            <StackPanel Orientation="Horizontal" Spacing="6">
-                                <PasswordBox x:Name="ChannelPasswordInput"
-                                             Width="148"
-                                             PlaceholderText="账户密码"
-                                             PasswordChar="●" />
-                                <Button Content="保存凭据" Style="{StaticResource AccentButtonStyle}" Click="OnSaveChannelCredential" />
-                                <Button Content="清除" Click="OnClearChannelCredential"
-                                        Style="{StaticResource YomoriDangerOutlineButtonStyle}"
-                                        ToolTipService.ToolTip="清除后需重新输入密码" />
+                                <Grid Padding="18,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" FontSize="12" Foreground="{ThemeResource YomoriTextSecondaryBrush}">
+                                        <Run Text="凭据：" Foreground="{ThemeResource YomoriTextTertiaryBrush}" />
+                                        <Run Text="{x:Bind VM.ChannelCredentialText, Mode=OneWay}" />
+                                    </TextBlock>
+                                    <TextBlock Grid.Column="1" FontSize="12" Foreground="{ThemeResource YomoriTextSecondaryBrush}">
+                                        <Run Text="授权：" Foreground="{ThemeResource YomoriTextTertiaryBrush}" />
+                                        <Run Text="{x:Bind VM.ChannelGrantText, Mode=OneWay}" />
+                                    </TextBlock>
+                                </Grid>
                             </StackPanel>
-                        </controls:SettingsCard>
-
-                        <Border Padding="14,10" CornerRadius="10"
-                                Background="{ThemeResource YomoriSurface2Brush}"
-                                BorderBrush="{ThemeResource YomoriSemanticBorderBrush}"
-                                BorderThickness="1">
-                            <Grid ColumnSpacing="20">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" FontSize="12" Foreground="{ThemeResource YomoriTextSecondaryBrush}" TextWrapping="Wrap">
-                                    <Run Text="凭据状态：" FontWeight="SemiBold" />
-                                    <Run Text="{x:Bind VM.ChannelCredentialText, Mode=OneWay}" />
-                                </TextBlock>
-                                <TextBlock Grid.Column="1" FontSize="12" Foreground="{ThemeResource YomoriTextSecondaryBrush}" TextWrapping="Wrap">
-                                    <Run Text="管理员授权：" FontWeight="SemiBold" />
-                                    <Run Text="{x:Bind VM.ChannelGrantText, Mode=OneWay}" />
-                                </TextBlock>
-                            </Grid>
                         </Border>
 
                         <InfoBar x:Name="AdminGrantInfoBar"
-                                 Severity="Warning" IsClosable="True" IsOpen="True"
-                                 Title="本机管理员组核验"
-                                 Message="确认授权会将目标账户加入本机 Administrators 组以便部署会话代理，原有组关系保留不变。">
+                                 Severity="Warning" IsClosable="True" IsOpen="False" CornerRadius="12"
+                                 Title="管理员授权确认"
+                                 Message="确认后将该账户加入本机 Administrators 组，其余组关系不变。">
                             <InfoBar.ActionButton>
                                 <Button Content="确认授权" Click="OnConfirmAdminGrant" />
                             </InfoBar.ActionButton>
                         </InfoBar>
                     </StackPanel>
 
-                    <!-- 分组 3：高级指令桥目录 -->
-                    <StackPanel Spacing="4">
-                        <TextBlock Text="高级：主控与代理指令桥" Style="{StaticResource YomoriGroupTitleStyle}" Margin="4,0,0,4" />
-
-                        <controls:SettingsCard Header="指令桥共享目录（仅远程主机需要）"
-                                               Description="留空时自动使用本机 ProgramData 下按账户隔离的默认目录">
-                            <controls:SettingsCard.HeaderIcon>
-                                <FontIcon Glyph="&#xE8B7;" />
-                            </controls:SettingsCard.HeaderIcon>
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <TextBox MinWidth="240"
-                                         PlaceholderText="留空＝默认 ProgramData 分目录"
+                    <!-- 高级：指令桥（默认收起，95% 场景无需关注） -->
+                    <Expander Header="高级选项（远程指令桥目录）" IsExpanded="False"
+                              CornerRadius="14" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                        <StackPanel Spacing="8">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox Grid.Column="0" PlaceholderText="留空自动使用本机 ProgramData 下的分目录"
                                          Text="{x:Bind VM.SelectedChannel.BridgePath, Mode=TwoWay}"
                                          LostFocus="OnChannelFieldLostFocus" />
-                                <Button Content="打开目录" Click="OnOpenChannelBridgeFolder" />
-                            </StackPanel>
-                        </controls:SettingsCard>
-
-                        <TextBlock Margin="8,2,8,0" FontSize="12"
-                                   Foreground="{ThemeResource YomoriTextSecondaryBrush}"
-                                   TextTrimming="CharacterEllipsis">
-                            <Run Text="实际生效桥目录：" />
-                            <Run Text="{x:Bind VM.ChannelBridgeDir, Mode=OneWay}" />
-                        </TextBlock>
-                    </StackPanel>
+                                <Button Grid.Column="1" Content="打开目录" Click="OnOpenChannelBridgeFolder" />
+                            </Grid>
+                            <TextBlock FontSize="11.5" Foreground="{ThemeResource YomoriTextTertiaryBrush}" TextTrimming="CharacterEllipsis">
+                                <Run Text="当前路径：" /><Run Text="{x:Bind VM.ChannelBridgeDir, Mode=OneWay}" />
+                            </TextBlock>
+                        </StackPanel>
+                    </Expander>
                 </StackPanel>
             </StackPanel>
         </ScrollViewer>
 
-        <!-- 内嵌画面宿主：正常模式下折叠，必须是根 Grid 的直接子元素（自检模式 CollapseNonEmbedSections 遍历根 Panel） -->
+        <!-- 内嵌画面宿主：自检模式专用，保持为根 Grid 直接子元素 -->
         <Border x:Name="EmbedCard"
-                Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="2"
+                Grid.Column="0" Grid.ColumnSpan="2"
                 Visibility="Collapsed"
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                BorderThickness="1"
-                CornerRadius="12"
-                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                Style="{StaticResource YomoriCardStyle}"
                 Padding="14">
             <StackPanel Spacing="10">
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <TextBlock x:Name="EmbedCardTitle" Text="内嵌画面" FontWeight="SemiBold" VerticalAlignment="Center" />
-                    <TextBlock Text="连接方式选「内嵌」时，画面显示在多画面页与各通道子页里；这里只在自检模式下使用。"
-                               Foreground="{ThemeResource YomoriTextTertiaryBrush}" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap" />
-                </StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="8">
                     <Button x:Name="EmbedConnectButton" Content="连接预览" Click="OnEmbedConnect" Style="{StaticResource AccentButtonStyle}" />
                     <Button x:Name="EmbedDisconnectButton" Content="断开" Click="OnEmbedDisconnect" IsEnabled="False" />
                     <Button x:Name="EmbedFullScreenButton" Content="全屏" Click="OnEmbedFullScreenToggle" IsEnabled="False" />
-                    <CheckBox x:Name="EmbedAudioCheck" Content="播放远端声音" IsChecked="True" VerticalAlignment="Center" />
+                    <CheckBox x:Name="EmbedAudioCheck" Content="声音" IsChecked="True" VerticalAlignment="Center" />
                     <TextBlock x:Name="EmbedStatusText" VerticalAlignment="Center" Foreground="{ThemeResource YomoriTextSecondaryBrush}" FontSize="12" />
                 </StackPanel>
-                <TextBlock FontSize="12" Foreground="{ThemeResource YomoriTextTertiaryBrush}" TextWrapping="Wrap"
-                           Text="输入提示：点击画面获得焦点后，鼠标与键盘直接作用于远端。全屏时 F11 退出全屏；远端任务管理器请用 Ctrl+Shift+Esc。" />
                 <Border x:Name="EmbedHostBorder" Height="360">
                     <views:RdpView x:Name="EmbedView" />
                 </Border>

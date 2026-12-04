@@ -2,10 +2,12 @@
 <Page
     x:Class="Yomori.Views.HomePage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:yc="using:Yomori.Views.Controls">
 
-    <!-- 首页：Win11 Fluent 2 沉浸式 Hero 海报卡 + 实时通道态势坞 + 四色 Bento 入口矩阵 -->
-    <Grid Padding="16,6,16,14" RowSpacing="12">
+    <!-- 极简叙事首页（Minimal Gallery + Saaspo + Cult UI）：
+         顶部视觉画布与唯一主行动点 + 底部 01 → 02 → 03 三步清晰引导，所有冗余说明全部收进小问号气泡 -->
+    <Grid Padding="22,6,22,20" RowSpacing="16">
         <Grid.RowDefinitions>
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
@@ -13,266 +15,265 @@
 
         <InfoBar x:Name="BannerNoticeBar"
                  Grid.RowSpan="2" HorizontalAlignment="Center" VerticalAlignment="Top"
-                 Margin="16,10" MinWidth="220"
+                 Margin="16,10" MinWidth="200"
                  Severity="Success" IsClosable="False" IsOpen="False"
-                 Message="已切换横幅壁纸"
+                 Message="已切换壁纸"
                  AutomationProperties.LiveSetting="Polite" />
 
-        <!-- Hero Showcase Card -->
-        <Border Grid.Row="0" CornerRadius="16"
+        <!-- ===== 区域 1：极简海报画布 + 底部悬浮主控玻璃条 ===== -->
+        <Border Grid.Row="0" CornerRadius="20"
                 BorderBrush="{ThemeResource YomoriSemanticBorderBrush}"
                 BorderThickness="1"
                 Background="{ThemeResource YomoriSurface1TranslucentBrush}">
-            <Grid x:Name="BannerHost" MinHeight="180" CornerRadius="15">
+            <Grid x:Name="BannerHost" MinHeight="200" CornerRadius="19">
                 <Image x:Name="BannerImage"
                        Stretch="UniformToFill"
                        Visibility="Collapsed" />
 
-                <!-- 电影感底部与左侧渐变遮罩，让左下角品牌信息与右上按钮在任意壁纸上都通透立体 -->
+                <!-- 柔和底部暗角渐变，托起底部玻璃控制条 -->
                 <Border IsHitTestVisible="False">
                     <Border.Background>
-                        <LinearGradientBrush StartPoint="0,1" EndPoint="0.75,0">
-                            <GradientStop Color="#CC0D0E12" Offset="0" />
-                            <GradientStop Color="#550D0E12" Offset="0.45" />
-                            <GradientStop Color="#14000000" Offset="1" />
+                        <LinearGradientBrush StartPoint="0.5,1" EndPoint="0.5,0.25">
+                            <GradientStop Color="#D90B0D12" Offset="0" />
+                            <GradientStop Color="#660B0D12" Offset="0.42" />
+                            <GradientStop Color="#00000000" Offset="1" />
                         </LinearGradientBrush>
                     </Border.Background>
                 </Border>
 
-                <!-- 左下角 Fluent 玻璃品牌铭牌 -->
-                <StackPanel Margin="28,0,28,24"
-                            HorizontalAlignment="Left"
-                            VerticalAlignment="Bottom"
-                            Spacing="6"
-                            IsHitTestVisible="False">
-                    <Border Padding="9,3" CornerRadius="10"
-                            HorizontalAlignment="Left"
-                            Background="#405CC8FF"
-                            BorderBrush="#665CC8FF"
-                            BorderThickness="1">
-                        <TextBlock Text="FLUENT AUTOMATION STUDIO"
-                                   FontSize="10"
-                                   FontWeight="SemiBold"
-                                   CharacterSpacing="70"
-                                   Foreground="#FFEAF7FF" />
-                    </Border>
-                    <TextBlock Text="Yomori"
-                               FontSize="30"
-                               FontWeight="SemiBold"
-                               Foreground="#FFFFFFFF" />
-                    <TextBlock Text="多会话并发编排 · 原生内嵌远控 · PlaySage MCP 实时协同"
-                               FontSize="12"
-                               Foreground="#D9E6ECF5" />
-                </StackPanel>
-
-                <!-- 图库空时的占位 -->
+                <!-- 图库空时的极简占位 -->
                 <StackPanel x:Name="BannerPlaceholder"
                             HorizontalAlignment="Center"
                             VerticalAlignment="Center"
-                            MaxWidth="460"
+                            MaxWidth="380"
                             Spacing="8">
                     <TextBlock x:Name="PlaceholderTitle"
-                               Text="首页图库是空的"
+                               Text="暂无背景图"
                                HorizontalAlignment="Center"
                                Style="{StaticResource YomoriColumnTitleStyle}" />
                     <TextBlock x:Name="PlaceholderHint"
-                               Text="把 png/jpg 放进 assets\home_banners"
+                               Text="放入 assets\home_banners 即可展示"
                                HorizontalAlignment="Center"
                                TextAlignment="Center"
                                TextWrapping="Wrap"
                                Style="{StaticResource YomoriCaptionStyle}" />
-                    <Button Content="打开图库目录" HorizontalAlignment="Center"
+                    <Button Content="打开图库" HorizontalAlignment="Center" CornerRadius="14"
                             Click="OnOpenBannerFolder" />
                 </StackPanel>
 
-                <!-- 右上角磨砂换图胶囊按钮 -->
+                <!-- 右上角极简圆形换图图标按钮（去掉文字噪音） -->
                 <Button x:Name="BannerShuffleButton"
                         HorizontalAlignment="Right" VerticalAlignment="Top"
-                        Margin="0,16,16,0" Height="32" Padding="12,0"
-                        CornerRadius="16"
-                        Background="#7314161D"
-                        BorderBrush="#38FFFFFF"
+                        Margin="0,16,16,0" Width="34" Height="34" Padding="0"
+                        CornerRadius="17"
+                        Background="#6610131A"
+                        BorderBrush="#33FFFFFF"
                         BorderThickness="1"
                         Visibility="Collapsed"
                         Click="OnShuffleBanner"
-                        AutomationProperties.Name="换一张"
-                        ToolTipService.ToolTip="随机切换一张首页壁纸（右键可固定或打开目录）">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <FontIcon Glyph="&#xE8B1;" FontSize="12" Foreground="#FFF8FAFC" />
-                        <TextBlock Text="换一张" FontSize="12" Foreground="#FFF8FAFC" VerticalAlignment="Center" />
-                    </StackPanel>
+                        AutomationProperties.Name="换一张壁纸"
+                        ToolTipService.ToolTip="换一张壁纸（右键可固定）">
+                    <FontIcon Glyph="&#xE8B1;" FontSize="13" Foreground="#FFF8FAFC" />
                 </Button>
+
+                <!-- 底部一体化悬浮玻璃操作坞：左侧品牌与通道胶囊，右侧唯一核心 CTA -->
+                <Border Margin="20,0,20,20"
+                        Padding="18,12"
+                        CornerRadius="16"
+                        VerticalAlignment="Bottom"
+                        Background="#B8131720"
+                        BorderBrush="#28FFFFFF"
+                        BorderThickness="1">
+                    <Grid ColumnSpacing="14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <TextBlock Text="Yomori"
+                                       FontSize="20"
+                                       FontWeight="Bold"
+                                       CharacterSpacing="-10"
+                                       Foreground="#FFF8FAFC"
+                                       VerticalAlignment="Center" />
+                            <yc:HelpTip Title="Yomori 后台工作台"
+                                        Body="按「01 配置通道 → 02 编排任务 → 03 实时画面」三步设置后，点击右侧「一键开始」即可在后台副会话并行跑完日常，不抢占本机键鼠。" />
+                        </StackPanel>
+
+                        <!-- 中部：可点击的通道实时状态胶囊 -->
+                        <ScrollViewer Grid.Column="1"
+                                      HorizontalScrollBarVisibility="Hidden"
+                                      HorizontalScrollMode="Auto"
+                                      VerticalScrollMode="Disabled"
+                                      VerticalScrollBarVisibility="Disabled">
+                            <StackPanel x:Name="HomeChannelStrip" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" />
+                        </ScrollViewer>
+
+                        <!-- 右侧：一眼即知的主行动按钮 -->
+                        <Button Grid.Column="2"
+                                Height="36"
+                                Padding="18,0"
+                                CornerRadius="18"
+                                Style="{StaticResource AccentButtonStyle}"
+                                IsEnabled="{x:Bind VM.CanStart, Mode=OneWay}"
+                                Click="OnHeroStartClicked">
+                            <StackPanel Orientation="Horizontal" Spacing="7">
+                                <FontIcon Glyph="&#xE768;" FontSize="11" />
+                                <TextBlock Text="一键开始" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+                </Border>
 
                 <Grid.ContextFlyout>
                     <MenuFlyout Opening="OnBannerMenuOpening">
                         <MenuFlyoutItem x:Name="ShuffleBannerItem" Text="换一张" Click="OnShuffleBanner" />
-                        <MenuFlyoutItem Text="更换图片…" Click="OnChangeBannerImage" />
+                        <MenuFlyoutItem Text="固定图片…" Click="OnChangeBannerImage" />
                         <MenuFlyoutSeparator />
-                        <MenuFlyoutItem x:Name="ClearBannerItem" Text="恢复随机展示" Click="OnRestoreRandomBanner" />
+                        <MenuFlyoutItem x:Name="ClearBannerItem" Text="恢复随机" Click="OnRestoreRandomBanner" />
                     </MenuFlyout>
                 </Grid.ContextFlyout>
             </Grid>
         </Border>
 
-        <!-- 下半区：实时通道态势坞 + Bento 四色功能矩阵 -->
-        <StackPanel Grid.Row="1" Spacing="12">
+        <!-- ===== 区域 2：01 → 02 → 03 三步清晰引导卡片（零大段说明文字，详情全在 ? 气泡） ===== -->
+        <Grid Grid.Row="1" ColumnSpacing="14" Height="106">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
 
-            <!-- 会话通道态势坞 -->
-            <Border Padding="14,10" Style="{StaticResource YomoriCardStyle}">
-                <Grid ColumnSpacing="12">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-
-                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                        <Border Width="30" Height="30" CornerRadius="8" Background="{ThemeResource YomoriAccentTintBrush}">
-                            <FontIcon Glyph="&#xE7F4;" FontSize="14" Foreground="{ThemeResource YomoriUiAccentBrush}" />
-                        </Border>
-                        <StackPanel Spacing="1" VerticalAlignment="Center">
-                            <TextBlock Text="会话通道态势" FontSize="13" FontWeight="SemiBold"
-                                       Foreground="{ThemeResource YomoriTextPrimaryBrush}" />
-                            <TextBlock Text="点击胶囊直达通道画面" FontSize="11"
-                                       Foreground="{ThemeResource YomoriTextTertiaryBrush}" />
-                        </StackPanel>
-                    </StackPanel>
-
-                    <ScrollViewer Grid.Column="1"
-                                  HorizontalScrollBarVisibility="Hidden"
-                                  HorizontalScrollMode="Auto"
-                                  VerticalScrollMode="Disabled"
-                                  VerticalScrollBarVisibility="Disabled">
-                        <StackPanel x:Name="HomeChannelStrip" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" />
-                    </ScrollViewer>
-
-                    <Button Grid.Column="2" Click="OnOpenMultiView" Height="32" Padding="12,0" CornerRadius="8"
-                            BorderBrush="{ThemeResource YomoriUiAccentBrush}"
-                            Foreground="{ThemeResource YomoriUiAccentBrush}"
-                            Background="{ThemeResource YomoriAccentTintBrush}"
-                            BorderThickness="1"
-                            ToolTipService.ToolTip="进入多画面自由布局同屏预览全部通道">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <FontIcon Glyph="&#xE80A;" FontSize="13" />
-                            <TextBlock Text="多画面同屏" FontSize="12" FontWeight="Medium" VerticalAlignment="Center" />
-                        </StackPanel>
-                    </Button>
-                </Grid>
-            </Border>
-
-            <!-- Bento 四色快捷卡片矩阵 -->
-            <Grid ColumnSpacing="12" Height="84">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-
-                <Button x:Name="QuickTasksButton" Grid.Column="0" Padding="16,0"
-                        Style="{StaticResource OverviewCardStyle}"
-                        PointerEntered="OnCardPointerEntered"
-                        PointerExited="OnCardPointerExited"
-                        GotFocus="OnCardGotFocus"
-                        LostFocus="OnCardLostFocus"
-                        Click="OnOpenTasks">
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <Border Grid.Column="0" Width="42" Height="42" CornerRadius="12"
-                                Background="{ThemeResource YomoriAccentTintBrush}">
-                            <FontIcon Glyph="&#xE8FD;" Foreground="{ThemeResource YomoriUiAccentBrush}" FontSize="18" />
-                        </Border>
-                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
-                            <TextBlock Text="任务编排" Style="{StaticResource YomoriGroupTitleStyle}" />
-                            <TextBlock Text="队列与子任务" Style="{StaticResource YomoriOverlineStyle}" TextTrimming="CharacterEllipsis" />
-                        </StackPanel>
-                        <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="12" VerticalAlignment="Center"
-                                  Foreground="{ThemeResource YomoriTextTertiaryBrush}" />
-                    </Grid>
-                </Button>
-
-                <Button x:Name="QuickStatsButton" Grid.Column="1" Padding="16,0"
-                        Style="{StaticResource OverviewCardStyle}"
-                        PointerEntered="OnCardPointerEntered"
-                        PointerExited="OnCardPointerExited"
-                        GotFocus="OnCardGotFocus"
-                        LostFocus="OnCardLostFocus"
-                        Click="OnOpenStats">
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <Border Grid.Column="0" Width="42" Height="42" CornerRadius="12"
-                                Background="{ThemeResource YomoriSuccessTintBrush}">
-                            <FontIcon Glyph="&#xE916;" Foreground="{ThemeResource YomoriSuccessBrush}" FontSize="18" />
-                        </Border>
-                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
-                            <TextBlock Text="耗时统计" Style="{StaticResource YomoriGroupTitleStyle}" />
-                            <TextBlock Text="次数与平均耗时" Style="{StaticResource YomoriOverlineStyle}" TextTrimming="CharacterEllipsis" />
-                        </StackPanel>
-                        <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="12" VerticalAlignment="Center"
-                                  Foreground="{ThemeResource YomoriTextTertiaryBrush}" />
-                    </Grid>
-                </Button>
-
-                <Button x:Name="QuickLogsButton" Grid.Column="2" Padding="16,0"
-                        Style="{StaticResource OverviewCardStyle}"
-                        PointerEntered="OnCardPointerEntered"
-                        PointerExited="OnCardPointerExited"
-                        GotFocus="OnCardGotFocus"
-                        LostFocus="OnCardLostFocus"
-                        Click="OnOpenLogs">
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <Border Grid.Column="0" Width="42" Height="42" CornerRadius="12"
-                                Background="{ThemeResource YomoriPurpleTintBrush}">
-                            <FontIcon Glyph="&#xE8A5;" Foreground="{ThemeResource YomoriPurpleAccentBrush}" FontSize="18" />
-                        </Border>
-                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
-                            <TextBlock Text="运行日志" Style="{StaticResource YomoriGroupTitleStyle}" />
-                            <TextBlock Text="胶囊分级筛选" Style="{StaticResource YomoriOverlineStyle}" TextTrimming="CharacterEllipsis" />
-                        </StackPanel>
-                        <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="12" VerticalAlignment="Center"
-                                  Foreground="{ThemeResource YomoriTextTertiaryBrush}" />
-                    </Grid>
-                </Button>
-
-                <Button x:Name="QuickChannelsButton" Grid.Column="3" Padding="16,0"
+            <!-- STEP 01：配置通道 -->
+            <Grid Grid.Column="0">
+                <Button x:Name="QuickChannelsButton"
                         Style="{StaticResource OverviewCardStyle}"
                         PointerEntered="OnCardPointerEntered"
                         PointerExited="OnCardPointerExited"
                         GotFocus="OnCardGotFocus"
                         LostFocus="OnCardLostFocus"
                         Click="OnOpenChannels">
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <Border Grid.Column="0" Width="42" Height="42" CornerRadius="12"
-                                Background="{ThemeResource YomoriWarningTintBrush}">
-                            <FontIcon Glyph="&#xE774;" Foreground="{ThemeResource YomoriWarningBrush}" FontSize="18" />
+                    <Grid RowSpacing="14">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+
+                        <Border Grid.Row="0" Padding="9,3" CornerRadius="8" HorizontalAlignment="Left"
+                                Background="{ThemeResource YomoriSuccessTintBrush}">
+                            <TextBlock Text="STEP 01"
+                                       FontFamily="Cascadia Mono, Consolas, monospace"
+                                       FontSize="11" FontWeight="Bold"
+                                       Foreground="{ThemeResource YomoriSuccessBrush}" />
                         </Border>
-                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
-                            <TextBlock Text="通道管理" Style="{StaticResource YomoriGroupTitleStyle}" />
-                            <TextBlock Text="账户与凭据管理" Style="{StaticResource YomoriOverlineStyle}" TextTrimming="CharacterEllipsis" />
-                        </StackPanel>
-                        <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="12" VerticalAlignment="Center"
-                                  Foreground="{ThemeResource YomoriTextTertiaryBrush}" />
+
+                        <Grid Grid.Row="1" VerticalAlignment="Bottom">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="配置通道" FontSize="18" FontWeight="SemiBold"
+                                       Foreground="{ThemeResource YomoriTextPrimaryBrush}" VerticalAlignment="Center" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <TextBlock x:Name="HomeStep1MetaText" Text="管理账户" FontSize="12.5"
+                                           Foreground="{ThemeResource YomoriTextSecondaryBrush}" VerticalAlignment="Center" />
+                                <FontIcon Glyph="&#xE76C;" FontSize="11" Foreground="{ThemeResource YomoriTextTertiaryBrush}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Grid>
                     </Grid>
                 </Button>
+                <yc:HelpTip HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,16,16,0"
+                            Title="第一步：配置后台通道"
+                            Body="一条通道绑定一个独立的 Windows 本地账户与密码。配好后脚本在后台独立桌面运行，不会干扰你前台使用电脑。" />
             </Grid>
-        </StackPanel>
+
+            <!-- STEP 02：编排任务 -->
+            <Grid Grid.Column="1">
+                <Button x:Name="QuickTasksButton"
+                        Style="{StaticResource OverviewCardStyle}"
+                        PointerEntered="OnCardPointerEntered"
+                        PointerExited="OnCardPointerExited"
+                        GotFocus="OnCardGotFocus"
+                        LostFocus="OnCardLostFocus"
+                        Click="OnOpenTasks">
+                    <Grid RowSpacing="14">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+
+                        <Border Grid.Row="0" Padding="9,3" CornerRadius="8" HorizontalAlignment="Left"
+                                Background="{ThemeResource YomoriAccentTintBrush}">
+                            <TextBlock Text="STEP 02"
+                                       FontFamily="Cascadia Mono, Consolas, monospace"
+                                       FontSize="11" FontWeight="Bold"
+                                       Foreground="{ThemeResource YomoriUiAccentBrush}" />
+                        </Border>
+
+                        <Grid Grid.Row="1" VerticalAlignment="Bottom">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="编排任务" FontSize="18" FontWeight="SemiBold"
+                                       Foreground="{ThemeResource YomoriTextPrimaryBrush}" VerticalAlignment="Center" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <TextBlock x:Name="HomeStep2MetaText" Text="设置队列" FontSize="12.5"
+                                           Foreground="{ThemeResource YomoriTextSecondaryBrush}" VerticalAlignment="Center" />
+                                <FontIcon Glyph="&#xE76C;" FontSize="11" Foreground="{ThemeResource YomoriTextTertiaryBrush}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Grid>
+                    </Grid>
+                </Button>
+                <yc:HelpTip HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,16,16,0"
+                            Title="第二步：编排脚本队列"
+                            Body="为每条通道添加要自动运行的程序路径与启动参数。多条通道并行执行，同一条通道内按上下顺序依次执行。" />
+            </Grid>
+
+            <!-- STEP 03：实时画面 -->
+            <Grid Grid.Column="2">
+                <Button x:Name="QuickMultiViewButton"
+                        Style="{StaticResource OverviewCardStyle}"
+                        PointerEntered="OnCardPointerEntered"
+                        PointerExited="OnCardPointerExited"
+                        GotFocus="OnCardGotFocus"
+                        LostFocus="OnCardLostFocus"
+                        Click="OnOpenMultiView">
+                    <Grid RowSpacing="14">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+
+                        <Border Grid.Row="0" Padding="9,3" CornerRadius="8" HorizontalAlignment="Left"
+                                Background="{ThemeResource YomoriPurpleTintBrush}">
+                            <TextBlock Text="STEP 03"
+                                       FontFamily="Cascadia Mono, Consolas, monospace"
+                                       FontSize="11" FontWeight="Bold"
+                                       Foreground="{ThemeResource YomoriPurpleAccentBrush}" />
+                        </Border>
+
+                        <Grid Grid.Row="1" VerticalAlignment="Bottom">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="实时画面" FontSize="18" FontWeight="SemiBold"
+                                       Foreground="{ThemeResource YomoriTextPrimaryBrush}" VerticalAlignment="Center" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <TextBlock Text="同屏监看" FontSize="12.5"
+                                           Foreground="{ThemeResource YomoriTextSecondaryBrush}" VerticalAlignment="Center" />
+                                <FontIcon Glyph="&#xE76C;" FontSize="11" Foreground="{ThemeResource YomoriTextTertiaryBrush}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Grid>
+                    </Grid>
+                </Button>
+                <yc:HelpTip HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,16,16,0"
+                            Title="第三步：查看远程画面"
+                            Body="同屏监看所有后台会话的实时桌面，可单独弹出窗口、静音或锁定画面输入；PlaySage MCP 亦在此内嵌模式下观察与接管。" />
+            </Grid>
+        </Grid>
     </Grid>
 </Page>

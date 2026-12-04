@@ -13,20 +13,17 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:helpers="using:Yomori.Helpers"
     xmlns:models="using:Yomori.Models"
+    xmlns:yc="using:Yomori.Views.Controls"
     KeyDown="OnTasksPageKeyDown">
 
-    <!-- ⚠️ 别把 MenuFlyout 放进 Page.Resources 并给它 x:Name ——
-         XAML 生成的 Connect() 会把具名资源的连接序号与后面控件的错位，
-         构造页面时把一个 Flyout 当 Button 转型直接抛 InvalidCastException（页面进不去）。
-         「移到通道…」的菜单在代码里 new 出来，见 TasksPage.xaml.cs。 -->
-    <Grid Padding="16,12" ColumnSpacing="12">
+    <Grid Padding="22,8,22,18" ColumnSpacing="16">
         <Grid.ColumnDefinitions>
-            <ColumnDefinition x:Name="ChannelColumn" Width="0.30*" MinWidth="216" />
-            <ColumnDefinition x:Name="QueueColumn" Width="0.38*" MinWidth="276" />
-            <ColumnDefinition x:Name="DetailColumn" Width="0.52*" MinWidth="330" />
+            <ColumnDefinition x:Name="ChannelColumn" Width="0.29*" MinWidth="220" />
+            <ColumnDefinition x:Name="QueueColumn" Width="0.37*" MinWidth="276" />
+            <ColumnDefinition x:Name="DetailColumn" Width="0.54*" MinWidth="340" />
         </Grid.ColumnDefinitions>
 
-        <!-- ===== 左：执行通道 ===== -->
+        <!-- ===== 左：01 选通道 ===== -->
         <Grid Grid.Column="0">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
@@ -34,20 +31,20 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="8" Margin="0,0,0,8">
-                <Border Width="28" Height="28" CornerRadius="7" Background="{ThemeResource YomoriSuccessTintBrush}">
-                    <FontIcon Glyph="&#xE836;" FontSize="13" Foreground="{ThemeResource YomoriStatusConnectedBrush}"
-                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="8" Margin="0,0,0,10">
+                <Border Padding="7,2" CornerRadius="6" VerticalAlignment="Center" Background="{ThemeResource YomoriSuccessTintBrush}">
+                    <TextBlock Text="01" FontFamily="Cascadia Mono, Consolas, monospace" FontSize="11" FontWeight="Bold"
+                               Foreground="{ThemeResource YomoriSuccessBrush}" />
                 </Border>
-                <TextBlock Text="执行通道"
-                           Style="{StaticResource YomoriColumnTitleStyle}"
-                           VerticalAlignment="Center" />
+                <TextBlock Text="选通道" Style="{StaticResource YomoriColumnTitleStyle}" VerticalAlignment="Center" />
+                <yc:HelpTip Title="第一步：选择通道"
+                            Body="点击任意一行切换查看该通道下的任务队列；行右侧开关控制该通道本轮是否参与执行。" />
             </StackPanel>
 
             <Border Grid.Row="1"
                     BorderBrush="{ThemeResource YomoriSemanticBorderBrush}"
                     BorderThickness="1"
-                    CornerRadius="12"
+                    CornerRadius="16"
                     Background="{ThemeResource YomoriSurface1TranslucentBrush}">
                 <ListView x:Name="ScopeList"
                           TabIndex="20"
@@ -156,46 +153,45 @@
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
-            <StackPanel Grid.Row="0" Spacing="6" Margin="0,0,0,8">
+            <StackPanel Grid.Row="0" Spacing="8" Margin="0,0,0,10">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8">
-                        <Border Width="28" Height="28" CornerRadius="7" Background="{ThemeResource YomoriAccentTintBrush}">
-                            <FontIcon Glyph="&#xE762;" FontSize="13" Foreground="{ThemeResource YomoriUiAccentBrush}"
-                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <Border Padding="7,2" CornerRadius="6" VerticalAlignment="Center" Background="{ThemeResource YomoriAccentTintBrush}">
+                            <TextBlock Text="02" FontFamily="Cascadia Mono, Consolas, monospace" FontSize="11" FontWeight="Bold"
+                                       Foreground="{ThemeResource YomoriUiAccentBrush}" />
                         </Border>
-                        <TextBlock Text="任务队列"
-                                   Style="{StaticResource YomoriColumnTitleStyle}"
-                                   VerticalAlignment="Center" />
+                        <TextBlock Text="排队列" Style="{StaticResource YomoriColumnTitleStyle}" VerticalAlignment="Center" />
+                        <yc:HelpTip Title="第二步：编排执行队列"
+                                    Body="点击下方「+ 添加」向当前通道追加脚本或等待步骤；按住行首六点抓手可拖拽调整执行顺序。" />
                     </StackPanel>
                     <ToggleButton x:Name="FollowChip"
                                   Grid.Column="1"
                                   TabIndex="32"
-                                  Content="跟随当前项"
+                                  Content="跟随"
                                   IsChecked="True"
-                                  FontSize="11"
-                                  Padding="8,3"
-                                  CornerRadius="6"
+                                  FontSize="11.5"
+                                  Padding="10,3"
+                                  CornerRadius="12"
                                   Checked="OnFollowChipChanged"
                                   Unchecked="OnFollowChipChanged"
-                                  ToolTipService.ToolTip="运行中自动滚动到当前执行项（不会抢走正在编辑的焦点）" />
+                                  ToolTipService.ToolTip="运行中自动滚动到当前执行项" />
                 </Grid>
 
                 <StackPanel Orientation="Horizontal" Spacing="6">
-                    <!-- 添加任务：DropDownButton 自带下拉箭头，不重复绘制第二个箭头 -->
                     <DropDownButton x:Name="AddTaskButton"
                                     TabIndex="31"
-                                    Height="32" Padding="10,0"
-                                    CornerRadius="8"
+                                    Height="32" Padding="12,0"
+                                    CornerRadius="16"
                                     IsEnabled="{x:Bind VM.CanAddTaskToScope, Mode=OneWay}"
                                     ToolTipService.ToolTip="添加任务">
                         <DropDownButton.Content>
-                            <StackPanel Orientation="Horizontal" Spacing="6">
-                                <FontIcon Glyph="&#xE710;" FontSize="12" />
-                                <TextBlock Text="添加任务" FontSize="12.5" VerticalAlignment="Center" />
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <FontIcon Glyph="&#xE710;" FontSize="11" />
+                                <TextBlock Text="添加" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
                             </StackPanel>
                         </DropDownButton.Content>
                         <DropDownButton.Flyout>
@@ -246,7 +242,7 @@
             <Grid Grid.Row="1">
                 <Border BorderBrush="{ThemeResource YomoriSemanticBorderBrush}"
                         BorderThickness="1"
-                        CornerRadius="12"
+                        CornerRadius="16"
                         Background="{ThemeResource YomoriSurface1TranslucentBrush}">
                     <ListView x:Name="TaskList"
                               TabIndex="30"
@@ -509,34 +505,22 @@
                         Padding="24"
                         Visibility="Collapsed"
                         Style="{StaticResource YomoriCardStyle}">
-                    <StackPanel Spacing="10" HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <Border Width="48" Height="48" CornerRadius="12" HorizontalAlignment="Center"
-                                Background="{ThemeResource YomoriAccentTintBrush}">
-                            <FontIcon Glyph="&#xE8A5;" FontSize="20"
-                                      Foreground="{ThemeResource YomoriUiAccentBrush}"
-                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <TextBlock Text="当前通道任务队列为空" FontSize="15" FontWeight="SemiBold"
-                                   HorizontalAlignment="Center" />
-                        <TextBlock Text="添加第一条脚本或等待任务以开始自动编排" FontSize="12"
-                                   Foreground="{ThemeResource YomoriTextSecondaryBrush}"
-                                   HorizontalAlignment="Center" TextWrapping="Wrap" />
-                        <Button Content="添加第一个任务" Style="{StaticResource AccentButtonStyle}"
-                                HorizontalAlignment="Center"
-                                Click="OnAddFirstTaskClick" />
+                    <StackPanel Spacing="12" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <TextBlock Text="队列为空" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                        <Button Content="+ 添加任务" CornerRadius="16" Padding="16,6" Style="{StaticResource AccentButtonStyle}"
+                                HorizontalAlignment="Center" Click="OnAddFirstTaskClick" />
                     </StackPanel>
                 </Border>
             </Grid>
         </Grid>
 
-        <!-- ===== 右：任务详情 ===== -->
-        <ScrollViewer x:Name="DetailScrollViewer" Grid.Column="2" TabIndex="40" Padding="4,0,8,0">
+        <!-- ===== 右：03 参数配置 ===== -->
+        <ScrollViewer x:Name="DetailScrollViewer" Grid.Column="2" TabIndex="40" Padding="2,0,8,0">
             <StackPanel x:Name="DetailContent" Spacing="10">
                 <StackPanel.RenderTransform>
                     <TranslateTransform x:Name="DetailTranslate" />
                 </StackPanel.RenderTransform>
 
-                <!-- 子任务编辑态面包屑：父任务名可点击返回；普通任务整行隐藏。 -->
                 <StackPanel x:Name="BreadcrumbBar" Orientation="Horizontal" Spacing="4"
                             Visibility="Collapsed">
                     <HyperlinkButton x:Name="BreadcrumbParentButton"
@@ -547,12 +531,14 @@
                                FontSize="11" Opacity="0.75" VerticalAlignment="Center" />
                 </StackPanel>
 
-                <StackPanel Orientation="Horizontal" Spacing="8">
-                    <Border Width="28" Height="28" CornerRadius="7" Background="{ThemeResource YomoriPurpleTintBrush}">
-                        <FontIcon Glyph="&#xE713;" FontSize="13" Foreground="{ThemeResource YomoriPurpleAccentBrush}"
-                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,0,2">
+                    <Border Padding="7,2" CornerRadius="6" VerticalAlignment="Center" Background="{ThemeResource YomoriPurpleTintBrush}">
+                        <TextBlock Text="03" FontFamily="Cascadia Mono, Consolas, monospace" FontSize="11" FontWeight="Bold"
+                                   Foreground="{ThemeResource YomoriPurpleAccentBrush}" />
                     </Border>
-                    <TextBlock x:Name="DetailTitle" Text="任务详情" Style="{StaticResource YomoriColumnTitleStyle}" VerticalAlignment="Center" />
+                    <TextBlock x:Name="DetailTitle" Text="参数配置" Style="{StaticResource YomoriColumnTitleStyle}" VerticalAlignment="Center" />
+                    <yc:HelpTip Title="第三步：配置运行参数"
+                                Body="在中间队列点选任意任务后编辑脚本路径、命令行参数与等待模式，失焦后自动保存。" />
                 </StackPanel>
 
                 <!-- InfoBar 统一宿主：Toggle 错误优先，删除/新建的撤销其次；两条互斥。 -->
@@ -613,37 +599,39 @@
 
                         <!-- ===== 等待时间（仅等待任务） ===== -->
                         <StackPanel x:Name="WaitSection" Spacing="10" Visibility="Collapsed">
-                            <TextBlock Text="等待时间" FontWeight="SemiBold" />
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <TextBlock Text="等待时间" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <yc:HelpTip Title="连接前与队列内等待" Body="选「连接前」且排在通道第一位时，会先错峰等待再建立远程连接；其余情况在队列内等待。" />
+                            </StackPanel>
                             <Grid ColumnSpacing="12">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
                                 <NumberBox x:Name="WaitSecondsBox" Grid.Column="0"
-                                           Header="等待时长（秒）"
+                                           Header="时长（秒）"
                                            Minimum="0" Maximum="3600"
                                            SpinButtonPlacementMode="Compact"
                                            ValueChanged="OnWaitSecondsChanged" />
                                 <ComboBox x:Name="WaitTimingBox" Grid.Column="1"
-                                          Header="等待时机"
+                                          Header="时机"
                                           HorizontalAlignment="Stretch"
                                           DisplayMemberPath="Value" SelectedValuePath="Key"
                                           SelectionChanged="OnWaitTimingChanged" />
                             </Grid>
-                            <TextBlock FontSize="12" Opacity="0.65" TextWrapping="Wrap"
-                                       Text="选「连接前」时，这段等待在本通道建立连接之前完成，只对通道内第一条任务有效；其余情况按队列内等待处理。" />
                         </StackPanel>
 
                         <!-- ===== 收尾（仅收尾任务） ===== -->
                         <StackPanel x:Name="FinishSection" Spacing="10" Visibility="Collapsed">
-                            <TextBlock Text="收尾" FontWeight="SemiBold" />
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <TextBlock Text="通道收尾" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <yc:HelpTip Title="固定收尾项说明" Body="固定在通道末尾，队列结束后自动执行所选会话收尾动作（注意：注销会话会终止该账户内进程）。" />
+                            </StackPanel>
                             <ComboBox x:Name="PostTaskActionBox"
                                       Header="收尾动作"
                                       HorizontalAlignment="Stretch"
                                       DisplayMemberPath="Value" SelectedValuePath="Key"
                                       SelectionChanged="OnPostTaskActionChanged" />
-                            <TextBlock FontSize="12" Opacity="0.65" TextWrapping="Wrap"
-                                       Text="收尾任务固定存在：跑在本通道最后一位，不可上移/下移/删除/移动，也不能改类型与关闭（选定动作就一定会执行）。注销通道会销毁目标会话，里面正在跑的代理与脚本会被系统一并终止。" />
                         </StackPanel>
 
                         <!-- 基础 -->
@@ -1017,22 +1005,14 @@
                     </StackPanel>
                 </Border>
 
-                <Border x:Name="EmptyState" Padding="24" Style="{StaticResource YomoriCardStyle}">
+                <Border x:Name="EmptyState" Padding="28" Style="{StaticResource YomoriCardStyle}">
                     <StackPanel Spacing="10" HorizontalAlignment="Center">
-                        <Border Width="48" Height="48" CornerRadius="12" HorizontalAlignment="Center"
-                                Background="{ThemeResource YomoriPurpleTintBrush}">
-                            <FontIcon Glyph="&#xE7C3;" FontSize="20"
-                                      Foreground="{ThemeResource YomoriPurpleAccentBrush}"
-                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <TextBlock x:Name="EmptyTitle" Text="选择一个任务以查看配置"
+                        <TextBlock x:Name="EmptyTitle" Text="点击左侧任务查看配置"
                                    FontSize="15" FontWeight="SemiBold"
                                    HorizontalAlignment="Center" TextWrapping="Wrap" />
-                        <TextBlock x:Name="EmptyHint" Text="在中间的任务队列中点击任意条目即可编辑执行参数"
-                                   FontSize="12"
-                                   Foreground="{ThemeResource YomoriTextSecondaryBrush}"
-                                   HorizontalAlignment="Center" TextWrapping="Wrap" />
-                        <Button x:Name="EmptyAction" Content="添加任务"
+                        <TextBlock x:Name="EmptyHint" Text="" Visibility="Collapsed" />
+                        <Button x:Name="EmptyAction" Content="+ 添加任务"
+                                CornerRadius="16" Padding="16,6"
                                 Style="{StaticResource AccentButtonStyle}"
                                 HorizontalAlignment="Center"
                                 Click="OnAddFirstTaskClick" />
