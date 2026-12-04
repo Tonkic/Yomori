@@ -21,11 +21,9 @@
          「移到通道…」的菜单在代码里 new 出来，见 TasksPage.xaml.cs。 -->
     <Grid Padding="16,12" ColumnSpacing="12">
         <Grid.ColumnDefinitions>
-            <!-- P0-B：注意力权重（详情第一焦点 ≥ 通道 2:1），先满足最小可读宽，余量给详情。
-                 基准宽窗口（内容区 ≥920 DIP）≈ 152 / 240 / 332，收起面板后余量自动流向详情。 -->
-            <ColumnDefinition x:Name="ChannelColumn" Width="0.28*" MinWidth="200" />
-            <ColumnDefinition x:Name="QueueColumn" Width="0.36*" MinWidth="240" />
-            <ColumnDefinition x:Name="DetailColumn" Width="0.56*" MinWidth="360" />
+            <ColumnDefinition x:Name="ChannelColumn" Width="0.30*" MinWidth="216" />
+            <ColumnDefinition x:Name="QueueColumn" Width="0.38*" MinWidth="276" />
+            <ColumnDefinition x:Name="DetailColumn" Width="0.52*" MinWidth="330" />
         </Grid.ColumnDefinitions>
 
         <!-- ===== 左：执行通道 ===== -->
@@ -36,15 +34,20 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <TextBlock Grid.Row="0"
-                       Text="通道"
-                       Style="{StaticResource YomoriColumnTitleStyle}"
-                       Margin="0,0,0,8" />
+            <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="8" Margin="0,0,0,8">
+                <Border Width="28" Height="28" CornerRadius="7" Background="{ThemeResource YomoriSuccessTintBrush}">
+                    <FontIcon Glyph="&#xE836;" FontSize="13" Foreground="{ThemeResource YomoriStatusConnectedBrush}"
+                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+                <TextBlock Text="执行通道"
+                           Style="{StaticResource YomoriColumnTitleStyle}"
+                           VerticalAlignment="Center" />
+            </StackPanel>
 
             <Border Grid.Row="1"
                     BorderBrush="{ThemeResource YomoriSemanticBorderBrush}"
                     BorderThickness="1"
-                    CornerRadius="8"
+                    CornerRadius="12"
                     Background="{ThemeResource YomoriSurface1TranslucentBrush}">
                 <ListView x:Name="ScopeList"
                           TabIndex="20"
@@ -153,84 +156,98 @@
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
-            <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="6" Margin="0,0,0,8">
-                <TextBlock Text="任务队列"
-                           Style="{StaticResource SubtitleTextBlockStyle}"
-                           VerticalAlignment="Center"
-                           Margin="0,0,6,0" />
+            <StackPanel Grid.Row="0" Spacing="6" Margin="0,0,0,8">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8">
+                        <Border Width="28" Height="28" CornerRadius="7" Background="{ThemeResource YomoriAccentTintBrush}">
+                            <FontIcon Glyph="&#xE762;" FontSize="13" Foreground="{ThemeResource YomoriUiAccentBrush}"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <TextBlock Text="任务队列"
+                                   Style="{StaticResource YomoriColumnTitleStyle}"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+                    <ToggleButton x:Name="FollowChip"
+                                  Grid.Column="1"
+                                  TabIndex="32"
+                                  Content="跟随当前项"
+                                  IsChecked="True"
+                                  FontSize="11"
+                                  Padding="8,3"
+                                  CornerRadius="6"
+                                  Checked="OnFollowChipChanged"
+                                  Unchecked="OnFollowChipChanged"
+                                  ToolTipService.ToolTip="运行中自动滚动到当前执行项（不会抢走正在编辑的焦点）" />
+                </Grid>
 
-                <!-- 添加任务：DropDownButton 整按钮点击展开（不做 SplitButton 的主区直接添加）。 -->
-                <DropDownButton x:Name="AddTaskButton"
-                                TabIndex="31"
-                                MinWidth="88" Height="28" Padding="8,2"
-                                IsEnabled="{x:Bind VM.CanAddTaskToScope, Mode=OneWay}"
-                                ToolTipService.ToolTip="添加任务">
-                    <DropDownButton.Content>
-                        <StackPanel Orientation="Horizontal" Spacing="4">
-                            <FontIcon Glyph="&#xE710;" FontSize="12" />
-                            <TextBlock Text="添加任务" FontSize="12" VerticalAlignment="Center" />
-                            <FontIcon Glyph="&#xE70D;" FontSize="10" VerticalAlignment="Center" />
-                        </StackPanel>
-                    </DropDownButton.Content>
-                    <DropDownButton.Flyout>
-                        <MenuFlyout Placement="BottomEdgeAlignedLeft">
-                            <MenuFlyoutItem Text="脚本" Click="OnAddScriptTaskClick">
-                                <MenuFlyoutItem.KeyboardAccelerators>
-                                    <KeyboardAccelerator Key="N" Modifiers="Control" />
-                                </MenuFlyoutItem.KeyboardAccelerators>
-                                <ToolTipService.ToolTip>
-                                    <ToolTip Content="启动外部程序，按完成判断等待结束" />
-                                </ToolTipService.ToolTip>
-                            </MenuFlyoutItem>
-                            <MenuFlyoutItem Text="等待时间" Click="OnAddWaitTaskClick">
-                                <ToolTipService.ToolTip>
-                                    <ToolTip Content="等待指定时长后视为完成" />
-                                </ToolTipService.ToolTip>
-                            </MenuFlyoutItem>
-                            <MenuFlyoutItem x:Name="AddSubtaskMenuItem" Text="子任务" Click="OnAddSubtaskClick">
-                                <ToolTipService.ToolTip>
-                                    <ToolTip Content="添加到当前选中父任务下" />
-                                </ToolTipService.ToolTip>
-                            </MenuFlyoutItem>
-                        </MenuFlyout>
-                    </DropDownButton.Flyout>
-                </DropDownButton>
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <!-- 添加任务：DropDownButton 自带下拉箭头，不重复绘制第二个箭头 -->
+                    <DropDownButton x:Name="AddTaskButton"
+                                    TabIndex="31"
+                                    Height="32" Padding="10,0"
+                                    CornerRadius="8"
+                                    IsEnabled="{x:Bind VM.CanAddTaskToScope, Mode=OneWay}"
+                                    ToolTipService.ToolTip="添加任务">
+                        <DropDownButton.Content>
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon Glyph="&#xE710;" FontSize="12" />
+                                <TextBlock Text="添加任务" FontSize="12.5" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </DropDownButton.Content>
+                        <DropDownButton.Flyout>
+                            <MenuFlyout Placement="BottomEdgeAlignedLeft">
+                                <MenuFlyoutItem Text="脚本" Click="OnAddScriptTaskClick">
+                                    <MenuFlyoutItem.KeyboardAccelerators>
+                                        <KeyboardAccelerator Key="N" Modifiers="Control" />
+                                    </MenuFlyoutItem.KeyboardAccelerators>
+                                    <ToolTipService.ToolTip>
+                                        <ToolTip Content="启动外部程序，按完成判断等待结束" />
+                                    </ToolTipService.ToolTip>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutItem Text="等待时间" Click="OnAddWaitTaskClick">
+                                    <ToolTipService.ToolTip>
+                                        <ToolTip Content="等待指定时长后视为完成" />
+                                    </ToolTipService.ToolTip>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutItem x:Name="AddSubtaskMenuItem" Text="子任务" Click="OnAddSubtaskClick">
+                                    <ToolTipService.ToolTip>
+                                        <ToolTip Content="添加到当前选中父任务下" />
+                                    </ToolTipService.ToolTip>
+                                </MenuFlyoutItem>
+                            </MenuFlyout>
+                        </DropDownButton.Flyout>
+                    </DropDownButton>
 
-                <Button Style="{StaticResource YomoriIconButtonStyle}" Click="OnDeleteTask"
-                        IsEnabled="{x:Bind VM.CanDeleteSelected, Mode=OneWay}"
-                        ToolTipService.ToolTip="删除选中任务（5 秒内可撤销）"
-                        AutomationProperties.Name="删除选中任务">
-                    <FontIcon Glyph="&#xE74D;" FontSize="14" />
-                </Button>
-                <Button Style="{StaticResource YomoriIconButtonStyle}" Click="OnMoveUp"
-                        IsEnabled="{x:Bind VM.CanMoveSelected, Mode=OneWay}"
-                        ToolTipService.ToolTip="上移（Ctrl+↑）"
-                        AutomationProperties.Name="上移选中任务">
-                    <FontIcon Glyph="&#xE74A;" FontSize="14" />
-                </Button>
-                <Button Style="{StaticResource YomoriIconButtonStyle}" Click="OnMoveDown"
-                        IsEnabled="{x:Bind VM.CanMoveSelected, Mode=OneWay}"
-                        ToolTipService.ToolTip="下移（Ctrl+↓）"
-                        AutomationProperties.Name="下移选中任务">
-                    <FontIcon Glyph="&#xE74B;" FontSize="14" />
-                </Button>
-
-                <ToggleButton x:Name="FollowChip"
-                              TabIndex="32"
-                              Content="跟随当前项目"
-                              IsChecked="True"
-                              FontSize="11"
-                              Padding="8,2"
-                              Checked="OnFollowChipChanged"
-                              Unchecked="OnFollowChipChanged"
-                              ToolTipService.ToolTip="运行中自动滚动到当前执行项（不会抢走正在编辑的焦点）" />
+                    <Button Style="{StaticResource YomoriIconButtonStyle}" Width="32" Height="32" MinWidth="32" MinHeight="32" Click="OnDeleteTask"
+                            IsEnabled="{x:Bind VM.CanDeleteSelected, Mode=OneWay}"
+                            ToolTipService.ToolTip="删除选中任务（5 秒内可撤销）"
+                            AutomationProperties.Name="删除选中任务">
+                        <FontIcon Glyph="&#xE74D;" FontSize="13" />
+                    </Button>
+                    <Button Style="{StaticResource YomoriIconButtonStyle}" Width="32" Height="32" MinWidth="32" MinHeight="32" Click="OnMoveUp"
+                            IsEnabled="{x:Bind VM.CanMoveSelected, Mode=OneWay}"
+                            ToolTipService.ToolTip="上移（Ctrl+↑）"
+                            AutomationProperties.Name="上移选中任务">
+                        <FontIcon Glyph="&#xE74A;" FontSize="13" />
+                    </Button>
+                    <Button Style="{StaticResource YomoriIconButtonStyle}" Width="32" Height="32" MinWidth="32" MinHeight="32" Click="OnMoveDown"
+                            IsEnabled="{x:Bind VM.CanMoveSelected, Mode=OneWay}"
+                            ToolTipService.ToolTip="下移（Ctrl+↓）"
+                            AutomationProperties.Name="下移选中任务">
+                        <FontIcon Glyph="&#xE74B;" FontSize="13" />
+                    </Button>
+                </StackPanel>
             </StackPanel>
 
             <Grid Grid.Row="1">
-                <Border BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                <Border BorderBrush="{ThemeResource YomoriSemanticBorderBrush}"
                         BorderThickness="1"
-                        CornerRadius="8"
-                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                        CornerRadius="12"
+                        Background="{ThemeResource YomoriSurface1TranslucentBrush}">
                     <ListView x:Name="TaskList"
                               TabIndex="30"
                               ItemsSource="{x:Bind VM.ScopeTasks, Mode=OneWay}"
@@ -489,18 +506,23 @@
                         Background="{ThemeResource YomoriUiAccentBrush}" />
 
                 <Border x:Name="ScopeEmptyState"
-                        Padding="16"
+                        Padding="24"
                         Visibility="Collapsed"
                         Style="{StaticResource YomoriCardStyle}">
-                    <StackPanel Spacing="8" HorizontalAlignment="Center">
-                        <FontIcon Glyph="&#xE8A5;" FontSize="24"
-                                  Foreground="{ThemeResource YomoriTextTertiaryBrush}" />
-                        <TextBlock Text="任务队列还是空的" FontSize="14" FontWeight="Medium"
+                    <StackPanel Spacing="10" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Border Width="48" Height="48" CornerRadius="12" HorizontalAlignment="Center"
+                                Background="{ThemeResource YomoriAccentTintBrush}">
+                            <FontIcon Glyph="&#xE8A5;" FontSize="20"
+                                      Foreground="{ThemeResource YomoriUiAccentBrush}"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <TextBlock Text="当前通道任务队列为空" FontSize="15" FontWeight="SemiBold"
                                    HorizontalAlignment="Center" />
-                        <TextBlock Text="先加一个任务，再开始编排" FontSize="12"
+                        <TextBlock Text="添加第一条脚本或等待任务以开始自动编排" FontSize="12"
                                    Foreground="{ThemeResource YomoriTextSecondaryBrush}"
                                    HorizontalAlignment="Center" TextWrapping="Wrap" />
-                        <Button Content="添加第一个任务" HorizontalAlignment="Center"
+                        <Button Content="添加第一个任务" Style="{StaticResource AccentButtonStyle}"
+                                HorizontalAlignment="Center"
                                 Click="OnAddFirstTaskClick" />
                     </StackPanel>
                 </Border>
@@ -525,7 +547,13 @@
                                FontSize="11" Opacity="0.75" VerticalAlignment="Center" />
                 </StackPanel>
 
-                <TextBlock x:Name="DetailTitle" Text="任务详情" Style="{StaticResource SubtitleTextBlockStyle}" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Border Width="28" Height="28" CornerRadius="7" Background="{ThemeResource YomoriPurpleTintBrush}">
+                        <FontIcon Glyph="&#xE713;" FontSize="13" Foreground="{ThemeResource YomoriPurpleAccentBrush}"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <TextBlock x:Name="DetailTitle" Text="任务详情" Style="{StaticResource YomoriColumnTitleStyle}" VerticalAlignment="Center" />
+                </StackPanel>
 
                 <!-- InfoBar 统一宿主：Toggle 错误优先，删除/新建的撤销其次；两条互斥。 -->
                 <StackPanel x:Name="DetailNotices" Spacing="6">
@@ -989,18 +1017,23 @@
                     </StackPanel>
                 </Border>
 
-                <Border x:Name="EmptyState" Padding="16" Style="{StaticResource YomoriCardStyle}">
-                    <StackPanel Spacing="8" HorizontalAlignment="Center">
-                        <FontIcon Glyph="&#xE7C3;" FontSize="24"
-                                  Foreground="{ThemeResource YomoriTextTertiaryBrush}" />
+                <Border x:Name="EmptyState" Padding="24" Style="{StaticResource YomoriCardStyle}">
+                    <StackPanel Spacing="10" HorizontalAlignment="Center">
+                        <Border Width="48" Height="48" CornerRadius="12" HorizontalAlignment="Center"
+                                Background="{ThemeResource YomoriPurpleTintBrush}">
+                            <FontIcon Glyph="&#xE7C3;" FontSize="20"
+                                      Foreground="{ThemeResource YomoriPurpleAccentBrush}"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
                         <TextBlock x:Name="EmptyTitle" Text="选择一个任务以查看配置"
-                                   FontSize="14" FontWeight="Medium"
+                                   FontSize="15" FontWeight="SemiBold"
                                    HorizontalAlignment="Center" TextWrapping="Wrap" />
-                        <TextBlock x:Name="EmptyHint" Text="在任务队列中点击任一行"
+                        <TextBlock x:Name="EmptyHint" Text="在中间的任务队列中点击任意条目即可编辑执行参数"
                                    FontSize="12"
                                    Foreground="{ThemeResource YomoriTextSecondaryBrush}"
                                    HorizontalAlignment="Center" TextWrapping="Wrap" />
                         <Button x:Name="EmptyAction" Content="添加任务"
+                                Style="{StaticResource AccentButtonStyle}"
                                 HorizontalAlignment="Center"
                                 Click="OnAddFirstTaskClick" />
                     </StackPanel>

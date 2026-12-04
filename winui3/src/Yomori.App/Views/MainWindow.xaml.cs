@@ -1022,7 +1022,7 @@ public sealed partial class MainWindow : Window
     // ---------------- 右侧执行状态栏：展开 / 收起 / 1Hz 刷新 ----------------
 
     /// <summary>展开态宽度（与 XAML 里的初值保持一致）。</summary>
-    private const double SideStatusExpandedWidth = 176;
+    private const double SideStatusExpandedWidth = 196;
 
     /// <summary>收起态宽度：28 DIP 语义色竖条（色点 + 图标 + 竖排百分比 + 错误角标）。</summary>
     private const double SideStatusCollapsedWidth = 28;
@@ -1532,7 +1532,7 @@ public sealed partial class MainWindow : Window
 
         _lastRunFocus = focus;
 
-        SideStatusPanel.BorderThickness = new Thickness(focus ? 2 : 1, 0, 0, 0);
+        SideStatusPanel.BorderThickness = new Thickness(focus ? 2 : 1);
         SideStatusPanel.BorderBrush = focus
             ? (Brush)Application.Current.Resources["YomoriUiAccentBrush"]
             : (Brush)Application.Current.Resources["YomoriSemanticBorderBrush"];
@@ -2705,42 +2705,56 @@ public sealed partial class MainWindow : Window
 
         if (dark)
         {
-            SetBrush(resources, "YomoriWindowBrush", 0xFF, 0x1C, 0x1C, 0x1E);
-            SetBrush(resources, "YomoriNavBrush", 0xFF, 0x17, 0x17, 0x19);
-            SetBrush(resources, "YomoriPageBrush", 0xFF, 0x20, 0x20, 0x23);
-            SetBrush(resources, "YomoriSurface1Brush", 0xFF, 0x24, 0x24, 0x28);
-            SetBrush(resources, "YomoriSurface1TranslucentBrush", 0xCC, 0x25, 0x25, 0x2B);
-            SetBrush(resources, "YomoriSurface2Brush", 0xFF, 0x2B, 0x2B, 0x32);
-            SetBrush(resources, "YomoriSurface3Brush", 0xFF, 0x34, 0x34, 0x3D);
-            SetBrush(resources, "YomoriSemanticBorderBrush", 0x26, 0xFF, 0xFF, 0xFF);
-            SetBrush(resources, "YomoriTextPrimaryBrush", 0xFF, 0xF3, 0xF3, 0xF5);
-            SetBrush(resources, "YomoriTextSecondaryBrush", 0xFF, 0xB5, 0xB5, 0xC0);
-            SetBrush(resources, "YomoriTextTertiaryBrush", 0xFF, 0x8A, 0x8A, 0x96);
-            SetBrush(resources, "YomoriTextIdleBrush", 0xFF, 0xA6, 0xA6, 0xB2);
-            SetBrush(resources, "YomoriIdleDecorBrush", 0xFF, 0x8A, 0x8A, 0x94);
-            SetBrush(resources, "YomoriUiAccentBrush", 0xFF, 0x60, 0xCD, 0xFF);
-            SetBrush(resources, "YomoriSuccessBrush", 0xFF, 0x6C, 0xCB, 0x8C);
-            SetBrush(resources, "YomoriWarningBrush", 0xFF, 0xF7, 0xB9, 0x55);
-            SetBrush(resources, "YomoriDangerSemanticBrush", 0xFF, 0xFF, 0x6B, 0x6B);
+            SetBrush(resources, "YomoriWindowBrush", 0xFF, 0x15, 0x16, 0x1A);
+            SetBrush(resources, "YomoriNavBrush", 0xFF, 0x12, 0x13, 0x17);
+            SetBrush(resources, "YomoriPageBrush", 0xFF, 0x19, 0x1B, 0x20);
+            SetBrush(resources, "YomoriSurface1Brush", 0xFF, 0x21, 0x24, 0x2C);
+            SetBrush(resources, "YomoriSurface1TranslucentBrush", 0xD4, 0x21, 0x24, 0x2D);
+            SetBrush(resources, "YomoriSurface2Brush", 0xFF, 0x2A, 0x2E, 0x39);
+            SetBrush(resources, "YomoriSurface3Brush", 0xFF, 0x34, 0x39, 0x47);
+            SetBrush(resources, "YomoriSemanticBorderBrush", 0x24, 0xFF, 0xFF, 0xFF);
+            SetBrush(resources, "YomoriAccentTintBrush", 0x24, 0x5C, 0xC8, 0xFF);
+            SetBrush(resources, "YomoriSuccessTintBrush", 0x24, 0x5E, 0xE0, 0x9B);
+            SetBrush(resources, "YomoriWarningTintBrush", 0x24, 0xFF, 0xC4, 0x57);
+            SetBrush(resources, "YomoriPurpleTintBrush", 0x26, 0xB4, 0x8E, 0xFF);
+            SetBrush(resources, "YomoriPurpleAccentBrush", 0xFF, 0xB4, 0x8E, 0xFF);
+            SetBrush(resources, "YomoriTextPrimaryBrush", 0xFF, 0xF5, 0xF7, 0xFA);
+            SetBrush(resources, "YomoriTextSecondaryBrush", 0xFF, 0xB2, 0xB8, 0xC6);
+            SetBrush(resources, "YomoriTextTertiaryBrush", 0xFF, 0x82, 0x89, 0x99);
+            SetBrush(resources, "YomoriTextIdleBrush", 0xFF, 0xA0, 0xA7, 0xB5);
+            SetBrush(resources, "YomoriIdleDecorBrush", 0xFF, 0x7E, 0x85, 0x94);
+            SetBrush(resources, "YomoriUiAccentBrush", 0xFF, 0x5C, 0xC8, 0xFF);
+            SetBrush(resources, "YomoriSuccessBrush", 0xFF, 0x5E, 0xE0, 0x9B);
+            SetBrush(resources, "YomoriStatusConnectedBrush", 0xFF, 0x5E, 0xE0, 0x9B);
+            SetBrush(resources, "YomoriWarningBrush", 0xFF, 0xFF, 0xC4, 0x57);
+            SetBrush(resources, "YomoriStatusBusyBrush", 0xFF, 0xFF, 0xC4, 0x57);
+            SetBrush(resources, "YomoriDangerSemanticBrush", 0xFF, 0xFF, 0x6E, 0x6E);
         }
         else
         {
-            SetBrush(resources, "YomoriWindowBrush", 0xFF, 0xF3, 0xF4, 0xF8);
-            SetBrush(resources, "YomoriNavBrush", 0xFF, 0xEA, 0xEC, 0xEF);
-            SetBrush(resources, "YomoriPageBrush", 0xFF, 0xF7, 0xF8, 0xFB);
+            SetBrush(resources, "YomoriWindowBrush", 0xFF, 0xF1, 0xF4, 0xF9);
+            SetBrush(resources, "YomoriNavBrush", 0xFF, 0xE8, 0xEC, 0xF3);
+            SetBrush(resources, "YomoriPageBrush", 0xFF, 0xF5, 0xF7, 0xFB);
             SetBrush(resources, "YomoriSurface1Brush", 0xFF, 0xFF, 0xFF, 0xFF);
-            SetBrush(resources, "YomoriSurface1TranslucentBrush", 0xD9, 0xFF, 0xFF, 0xFF);
-            SetBrush(resources, "YomoriSurface2Brush", 0xFF, 0xEE, 0xF1, 0xF6);
-            SetBrush(resources, "YomoriSurface3Brush", 0xFF, 0xE2, 0xE6, 0xEE);
-            SetBrush(resources, "YomoriSemanticBorderBrush", 0x18, 0x00, 0x00, 0x00);
-            SetBrush(resources, "YomoriTextPrimaryBrush", 0xFF, 0x1A, 0x1C, 0x20);
-            SetBrush(resources, "YomoriTextSecondaryBrush", 0xFF, 0x52, 0x56, 0x62);
-            SetBrush(resources, "YomoriTextTertiaryBrush", 0xFF, 0x6E, 0x73, 0x81);
-            SetBrush(resources, "YomoriTextIdleBrush", 0xFF, 0x5C, 0x60, 0x6D);
-            SetBrush(resources, "YomoriIdleDecorBrush", 0xFF, 0x87, 0x8C, 0x99);
+            SetBrush(resources, "YomoriSurface1TranslucentBrush", 0xE6, 0xFF, 0xFF, 0xFF);
+            SetBrush(resources, "YomoriSurface2Brush", 0xFF, 0xEE, 0xF2, 0xF8);
+            SetBrush(resources, "YomoriSurface3Brush", 0xFF, 0xE1, 0xE7, 0xF2);
+            SetBrush(resources, "YomoriSemanticBorderBrush", 0x16, 0x00, 0x00, 0x00);
+            SetBrush(resources, "YomoriAccentTintBrush", 0x16, 0x00, 0x67, 0xC0);
+            SetBrush(resources, "YomoriSuccessTintBrush", 0x16, 0x0F, 0x7B, 0x0F);
+            SetBrush(resources, "YomoriWarningTintBrush", 0x18, 0x9D, 0x5D, 0x00);
+            SetBrush(resources, "YomoriPurpleTintBrush", 0x18, 0x6B, 0x46, 0xC1);
+            SetBrush(resources, "YomoriPurpleAccentBrush", 0xFF, 0x6B, 0x46, 0xC1);
+            SetBrush(resources, "YomoriTextPrimaryBrush", 0xFF, 0x16, 0x18, 0x1E);
+            SetBrush(resources, "YomoriTextSecondaryBrush", 0xFF, 0x50, 0x56, 0x64);
+            SetBrush(resources, "YomoriTextTertiaryBrush", 0xFF, 0x6E, 0x75, 0x85);
+            SetBrush(resources, "YomoriTextIdleBrush", 0xFF, 0x5A, 0x61, 0x70);
+            SetBrush(resources, "YomoriIdleDecorBrush", 0xFF, 0x88, 0x90, 0xA0);
             SetBrush(resources, "YomoriUiAccentBrush", 0xFF, 0x00, 0x67, 0xC0);
             SetBrush(resources, "YomoriSuccessBrush", 0xFF, 0x0F, 0x7B, 0x0F);
+            SetBrush(resources, "YomoriStatusConnectedBrush", 0xFF, 0x0F, 0x7B, 0x0F);
             SetBrush(resources, "YomoriWarningBrush", 0xFF, 0x9D, 0x5D, 0x00);
+            SetBrush(resources, "YomoriStatusBusyBrush", 0xFF, 0x9D, 0x5D, 0x00);
             SetBrush(resources, "YomoriDangerSemanticBrush", 0xFF, 0xC4, 0x2B, 0x1C);
         }
     }
@@ -2843,9 +2857,27 @@ public sealed partial class MainWindow : Window
 
     public async Task ExportPreviewPngAsync(string outputPath)
     {
-        var rtb = new RenderTargetBitmap();
-        await rtb.RenderAsync(RootGrid);
-        var pixelBuffer = await rtb.GetPixelsAsync();
+        var prevBg = RootGrid.Background;
+        if (prevBg is null)
+        {
+            var dark = RootGrid.ActualTheme == ElementTheme.Dark;
+            RootGrid.Background = new SolidColorBrush(dark
+                ? Color.FromArgb(0xFF, 0x15, 0x16, 0x1A)
+                : Color.FromArgb(0xFF, 0xF1, 0xF4, 0xF9));
+        }
+
+        RenderTargetBitmap rtb;
+        Windows.Storage.Streams.IBuffer pixelBuffer;
+        try
+        {
+            rtb = new RenderTargetBitmap();
+            await rtb.RenderAsync(RootGrid);
+            pixelBuffer = await rtb.GetPixelsAsync();
+        }
+        finally
+        {
+            RootGrid.Background = prevBg;
+        }
         var bytes = System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.ToArray(pixelBuffer);
 
         var dir = Path.GetDirectoryName(outputPath);

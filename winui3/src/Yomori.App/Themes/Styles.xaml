@@ -4,96 +4,113 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
     <!-- =========================================================================
-         Fluent 2 双主题语义色盘（Dark / Light）
-         XAML 通过 {ThemeResource Yomori*} 自动响应明暗切换；
-         下方保留同名顶层画刷供代码侧 Application.Current.Resources["Yomori*"]
-         直接索引，并由 MainWindow.ApplyBackdrop() 随 ActualTheme 同步更新颜色。
+         Fluent Design 2 双主题高对比度玻璃与双色调色盘（Dark / Light）
          ========================================================================= -->
     <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Dark">
-            <Color x:Key="YomoriWindowColor">#FF1C1C1E</Color>
-            <Color x:Key="YomoriNavColor">#FF171719</Color>
-            <Color x:Key="YomoriPageColor">#FF202023</Color>
-            <Color x:Key="YomoriSurface1Color">#FF242428</Color>
-            <Color x:Key="YomoriSurface2Color">#FF2B2B30</Color>
-            <Color x:Key="YomoriSurface3Color">#FF34343C</Color>
-            <Color x:Key="YomoriSemanticBorderColor">#FF3A3A44</Color>
+            <Color x:Key="YomoriWindowColor">#FF15161A</Color>
+            <Color x:Key="YomoriNavColor">#FF121317</Color>
+            <Color x:Key="YomoriPageColor">#FF191B20</Color>
+            <Color x:Key="YomoriSurface1Color">#FF21242C</Color>
+            <Color x:Key="YomoriSurface2Color">#FF292D37</Color>
+            <Color x:Key="YomoriSurface3Color">#FF333846</Color>
+            <Color x:Key="YomoriSemanticBorderColor">#FF383D4B</Color>
 
-            <Color x:Key="YomoriTextPrimaryColor">#FFF3F3F5</Color>
-            <Color x:Key="YomoriTextSecondaryColor">#FFB5B5C0</Color>
-            <Color x:Key="YomoriTextTertiaryColor">#FF8A8A96</Color>
-            <Color x:Key="YomoriTextIdleColor">#FFA6A6B2</Color>
-            <Color x:Key="YomoriIdleDecorColor">#FF8A8A94</Color>
+            <Color x:Key="YomoriTextPrimaryColor">#FFF5F7FA</Color>
+            <Color x:Key="YomoriTextSecondaryColor">#FFB2B8C6</Color>
+            <Color x:Key="YomoriTextTertiaryColor">#FF828999</Color>
+            <Color x:Key="YomoriTextIdleColor">#FFA0A7B5</Color>
+            <Color x:Key="YomoriIdleDecorColor">#FF7E8594</Color>
 
-            <Color x:Key="YomoriUiAccentColor">#FF60CDFF</Color>
-            <Color x:Key="YomoriSuccessColor">#FF6CCB8C</Color>
-            <Color x:Key="YomoriWarningColor">#FFF7B955</Color>
-            <Color x:Key="YomoriDangerSemanticColor">#FFFF6B6B</Color>
+            <Color x:Key="YomoriUiAccentColor">#FF5CC8FF</Color>
+            <Color x:Key="YomoriSuccessColor">#FF5EE09B</Color>
+            <Color x:Key="YomoriWarningColor">#FFFFC457</Color>
+            <Color x:Key="YomoriDangerSemanticColor">#FFFF6E6E</Color>
 
-            <SolidColorBrush x:Key="YomoriWindowBrush" Color="#FF1C1C1E" />
-            <SolidColorBrush x:Key="YomoriNavBrush" Color="#FF171719" />
-            <SolidColorBrush x:Key="YomoriPageBrush" Color="#FF202023" />
-            <SolidColorBrush x:Key="YomoriSurface1Brush" Color="#FF242428" />
-            <SolidColorBrush x:Key="YomoriSurface1TranslucentBrush" Color="#CC25252B" />
-            <SolidColorBrush x:Key="YomoriSurface2Brush" Color="#FF2B2B32" />
-            <SolidColorBrush x:Key="YomoriSurface3Brush" Color="#FF34343D" />
-            <SolidColorBrush x:Key="YomoriSemanticBorderBrush" Color="#26FFFFFF" />
+            <SolidColorBrush x:Key="YomoriWindowBrush" Color="#FF15161A" />
+            <SolidColorBrush x:Key="YomoriNavBrush" Color="#FF121317" />
+            <SolidColorBrush x:Key="YomoriPageBrush" Color="#FF191B20" />
+            <SolidColorBrush x:Key="YomoriSurface1Brush" Color="#FF21242C" />
+            <SolidColorBrush x:Key="YomoriSurface1TranslucentBrush" Color="#D421242D" />
+            <SolidColorBrush x:Key="YomoriSurface2Brush" Color="#FF2A2E39" />
+            <SolidColorBrush x:Key="YomoriSurface3Brush" Color="#FF343947" />
+            <SolidColorBrush x:Key="YomoriSemanticBorderBrush" Color="#24FFFFFF" />
 
-            <SolidColorBrush x:Key="YomoriTextPrimaryBrush" Color="#FFF3F3F5" />
-            <SolidColorBrush x:Key="YomoriTextSecondaryBrush" Color="#FFB5B5C0" />
-            <SolidColorBrush x:Key="YomoriTextTertiaryBrush" Color="#FF8A8A96" />
-            <SolidColorBrush x:Key="YomoriTextIdleBrush" Color="#FFA6A6B2" />
-            <SolidColorBrush x:Key="YomoriIdleDecorBrush" Color="#FF8A8A94" />
+            <!-- 双色调柔和图标底色 -->
+            <SolidColorBrush x:Key="YomoriAccentTintBrush" Color="#245CC8FF" />
+            <SolidColorBrush x:Key="YomoriSuccessTintBrush" Color="#245EE09B" />
+            <SolidColorBrush x:Key="YomoriWarningTintBrush" Color="#24FFC457" />
+            <SolidColorBrush x:Key="YomoriPurpleTintBrush" Color="#26B48EFF" />
+            <SolidColorBrush x:Key="YomoriPurpleAccentBrush" Color="#FFB48EFF" />
 
-            <SolidColorBrush x:Key="YomoriUiAccentBrush" Color="#FF60CDFF" />
-            <SolidColorBrush x:Key="YomoriSuccessBrush" Color="#FF6CCB8C" />
-            <SolidColorBrush x:Key="YomoriWarningBrush" Color="#FFF7B955" />
-            <SolidColorBrush x:Key="YomoriDangerSemanticBrush" Color="#FFFF6B6B" />
+            <SolidColorBrush x:Key="YomoriTextPrimaryBrush" Color="#FFF5F7FA" />
+            <SolidColorBrush x:Key="YomoriTextSecondaryBrush" Color="#FFB2B8C6" />
+            <SolidColorBrush x:Key="YomoriTextTertiaryBrush" Color="#FF828999" />
+            <SolidColorBrush x:Key="YomoriTextIdleBrush" Color="#FFA0A7B5" />
+            <SolidColorBrush x:Key="YomoriIdleDecorBrush" Color="#FF7E8594" />
+
+            <SolidColorBrush x:Key="YomoriUiAccentBrush" Color="#FF5CC8FF" />
+            <SolidColorBrush x:Key="YomoriSuccessBrush" Color="#FF5EE09B" />
+            <SolidColorBrush x:Key="YomoriStatusConnectedBrush" Color="#FF5EE09B" />
+            <SolidColorBrush x:Key="YomoriWarningBrush" Color="#FFFFC457" />
+            <SolidColorBrush x:Key="YomoriStatusBusyBrush" Color="#FFFFC457" />
+            <SolidColorBrush x:Key="YomoriDangerSemanticBrush" Color="#FFFF6E6E" />
+            <SolidColorBrush x:Key="NavigationViewDefaultPaneBackground" Color="#59101218" />
         </ResourceDictionary>
 
         <ResourceDictionary x:Key="Light">
-            <Color x:Key="YomoriWindowColor">#FFF3F4F8</Color>
-            <Color x:Key="YomoriNavColor">#FFEAECEF</Color>
-            <Color x:Key="YomoriPageColor">#FFF7F8FB</Color>
+            <Color x:Key="YomoriWindowColor">#FFF1F4F9</Color>
+            <Color x:Key="YomoriNavColor">#FFE8ECF3</Color>
+            <Color x:Key="YomoriPageColor">#FFF5F7FB</Color>
             <Color x:Key="YomoriSurface1Color">#FFFFFFFF</Color>
-            <Color x:Key="YomoriSurface2Color">#FFEEF1F6</Color>
-            <Color x:Key="YomoriSurface3Color">#FFE2E6EE</Color>
-            <Color x:Key="YomoriSemanticBorderColor">#FFD6DCE6</Color>
+            <Color x:Key="YomoriSurface2Color">#FFEEF2F8</Color>
+            <Color x:Key="YomoriSurface3Color">#FFE1E7F2</Color>
+            <Color x:Key="YomoriSemanticBorderColor">#FFD4DCE8</Color>
 
-            <Color x:Key="YomoriTextPrimaryColor">#FF1A1C20</Color>
-            <Color x:Key="YomoriTextSecondaryColor">#FF525662</Color>
-            <Color x:Key="YomoriTextTertiaryColor">#FF6E7381</Color>
-            <Color x:Key="YomoriTextIdleColor">#FF5C606D</Color>
-            <Color x:Key="YomoriIdleDecorColor">#FF878C99</Color>
+            <Color x:Key="YomoriTextPrimaryColor">#FF16181E</Color>
+            <Color x:Key="YomoriTextSecondaryColor">#FF505664</Color>
+            <Color x:Key="YomoriTextTertiaryColor">#FF6E7585</Color>
+            <Color x:Key="YomoriTextIdleColor">#FF5A6170</Color>
+            <Color x:Key="YomoriIdleDecorColor">#FF8890A0</Color>
 
             <Color x:Key="YomoriUiAccentColor">#FF0067C0</Color>
             <Color x:Key="YomoriSuccessColor">#FF0F7B0F</Color>
             <Color x:Key="YomoriWarningColor">#FF9D5D00</Color>
             <Color x:Key="YomoriDangerSemanticColor">#FFC42B1C</Color>
 
-            <SolidColorBrush x:Key="YomoriWindowBrush" Color="#FFF3F4F8" />
-            <SolidColorBrush x:Key="YomoriNavBrush" Color="#FFEAECEF" />
-            <SolidColorBrush x:Key="YomoriPageBrush" Color="#FFF7F8FB" />
+            <SolidColorBrush x:Key="YomoriWindowBrush" Color="#FFF1F4F9" />
+            <SolidColorBrush x:Key="YomoriNavBrush" Color="#FFE8ECF3" />
+            <SolidColorBrush x:Key="YomoriPageBrush" Color="#FFF5F7FB" />
             <SolidColorBrush x:Key="YomoriSurface1Brush" Color="#FFFFFFFF" />
-            <SolidColorBrush x:Key="YomoriSurface1TranslucentBrush" Color="#D9FFFFFF" />
-            <SolidColorBrush x:Key="YomoriSurface2Brush" Color="#FFEEF1F6" />
-            <SolidColorBrush x:Key="YomoriSurface3Brush" Color="#FFE2E6EE" />
-            <SolidColorBrush x:Key="YomoriSemanticBorderBrush" Color="#18000000" />
+            <SolidColorBrush x:Key="YomoriSurface1TranslucentBrush" Color="#E6FFFFFF" />
+            <SolidColorBrush x:Key="YomoriSurface2Brush" Color="#FFEEF2F8" />
+            <SolidColorBrush x:Key="YomoriSurface3Brush" Color="#FFE1E7F2" />
+            <SolidColorBrush x:Key="YomoriSemanticBorderBrush" Color="#16000000" />
 
-            <SolidColorBrush x:Key="YomoriTextPrimaryBrush" Color="#FF1A1C20" />
-            <SolidColorBrush x:Key="YomoriTextSecondaryBrush" Color="#FF525662" />
-            <SolidColorBrush x:Key="YomoriTextTertiaryBrush" Color="#FF6E7381" />
-            <SolidColorBrush x:Key="YomoriTextIdleBrush" Color="#FF5C606D" />
-            <SolidColorBrush x:Key="YomoriIdleDecorBrush" Color="#FF878C99" />
+            <!-- 双色调柔和图标底色 -->
+            <SolidColorBrush x:Key="YomoriAccentTintBrush" Color="#160067C0" />
+            <SolidColorBrush x:Key="YomoriSuccessTintBrush" Color="#160F7B0F" />
+            <SolidColorBrush x:Key="YomoriWarningTintBrush" Color="#189D5D00" />
+            <SolidColorBrush x:Key="YomoriPurpleTintBrush" Color="#186B46C1" />
+            <SolidColorBrush x:Key="YomoriPurpleAccentBrush" Color="#FF6B46C1" />
+
+            <SolidColorBrush x:Key="YomoriTextPrimaryBrush" Color="#FF16181E" />
+            <SolidColorBrush x:Key="YomoriTextSecondaryBrush" Color="#FF505664" />
+            <SolidColorBrush x:Key="YomoriTextTertiaryBrush" Color="#FF6E7585" />
+            <SolidColorBrush x:Key="YomoriTextIdleBrush" Color="#FF5A6170" />
+            <SolidColorBrush x:Key="YomoriIdleDecorBrush" Color="#FF8890A0" />
 
             <SolidColorBrush x:Key="YomoriUiAccentBrush" Color="#FF0067C0" />
             <SolidColorBrush x:Key="YomoriSuccessBrush" Color="#FF0F7B0F" />
+            <SolidColorBrush x:Key="YomoriStatusConnectedBrush" Color="#FF0F7B0F" />
             <SolidColorBrush x:Key="YomoriWarningBrush" Color="#FF9D5D00" />
+            <SolidColorBrush x:Key="YomoriStatusBusyBrush" Color="#FF9D5D00" />
             <SolidColorBrush x:Key="YomoriDangerSemanticBrush" Color="#FFC42B1C" />
+            <SolidColorBrush x:Key="NavigationViewDefaultPaneBackground" Color="#73FFFFFF" />
         </ResourceDictionary>
     </ResourceDictionary.ThemeDictionaries>
 
-    <!-- Yomori 经典兼容键（保留给旧弹窗与冒烟引用） -->
+    <!-- Yomori 经典兼容键 -->
     <Color x:Key="YomoriAccent">#FF6C8EBF</Color>
     <Color x:Key="YomoriAccentSoft">#FFB7C7E6</Color>
     <Color x:Key="YomoriSurface">#FFF4F8FD</Color>
@@ -108,74 +125,84 @@
     <SolidColorBrush x:Key="YomoriDangerBrush" Color="{StaticResource YomoriDanger}" />
     <SolidColorBrush x:Key="YomoriDangerDeepBrush" Color="{StaticResource YomoriDangerDeep}" />
 
-    <!-- 顶层同名动态画刷（供 C# 代码 Application.Current.Resources["Yomori*"] 安全读取，
-         MainWindow.ApplyBackdrop 会在明暗切换时同步刷新其 Color） -->
-    <SolidColorBrush x:Key="YomoriWindowBrush" Color="#FF1C1C1E" />
-    <SolidColorBrush x:Key="YomoriNavBrush" Color="#FF171719" />
-    <SolidColorBrush x:Key="YomoriPageBrush" Color="#FF202023" />
-    <SolidColorBrush x:Key="YomoriSurface1Brush" Color="#FF242428" />
-    <SolidColorBrush x:Key="YomoriSurface1TranslucentBrush" Color="#CC25252B" />
-    <SolidColorBrush x:Key="YomoriSurface2Brush" Color="#FF2B2B32" />
-    <SolidColorBrush x:Key="YomoriSurface3Brush" Color="#FF34343D" />
-    <SolidColorBrush x:Key="YomoriSemanticBorderBrush" Color="#26FFFFFF" />
-    <SolidColorBrush x:Key="YomoriTextPrimaryBrush" Color="#FFF3F3F5" />
-    <SolidColorBrush x:Key="YomoriTextSecondaryBrush" Color="#FFB5B5C0" />
-    <SolidColorBrush x:Key="YomoriTextTertiaryBrush" Color="#FF8A8A96" />
-    <SolidColorBrush x:Key="YomoriTextIdleBrush" Color="#FFA6A6B2" />
-    <SolidColorBrush x:Key="YomoriIdleDecorBrush" Color="#FF8A8A94" />
-    <SolidColorBrush x:Key="YomoriUiAccentBrush" Color="#FF60CDFF" />
-    <SolidColorBrush x:Key="YomoriSuccessBrush" Color="#FF6CCB8C" />
-    <SolidColorBrush x:Key="YomoriWarningBrush" Color="#FFF7B955" />
-    <SolidColorBrush x:Key="YomoriDangerSemanticBrush" Color="#FFFF6B6B" />
+    <!-- 顶层同名动态画刷（供 C# 代码安全索引，由 MainWindow.ApplyBackdrop 随主题同步） -->
+    <SolidColorBrush x:Key="YomoriWindowBrush" Color="#FF15161A" />
+    <SolidColorBrush x:Key="YomoriNavBrush" Color="#FF121317" />
+    <SolidColorBrush x:Key="YomoriPageBrush" Color="#FF191B20" />
+    <SolidColorBrush x:Key="YomoriSurface1Brush" Color="#FF21242C" />
+    <SolidColorBrush x:Key="YomoriSurface1TranslucentBrush" Color="#D421242D" />
+    <SolidColorBrush x:Key="YomoriSurface2Brush" Color="#FF2A2E39" />
+    <SolidColorBrush x:Key="YomoriSurface3Brush" Color="#FF343947" />
+    <SolidColorBrush x:Key="YomoriSemanticBorderBrush" Color="#24FFFFFF" />
+    <SolidColorBrush x:Key="YomoriAccentTintBrush" Color="#245CC8FF" />
+    <SolidColorBrush x:Key="YomoriSuccessTintBrush" Color="#245EE09B" />
+    <SolidColorBrush x:Key="YomoriWarningTintBrush" Color="#24FFC457" />
+    <SolidColorBrush x:Key="YomoriPurpleTintBrush" Color="#26B48EFF" />
+    <SolidColorBrush x:Key="YomoriPurpleAccentBrush" Color="#FFB48EFF" />
+    <SolidColorBrush x:Key="YomoriTextPrimaryBrush" Color="#FFF5F7FA" />
+    <SolidColorBrush x:Key="YomoriTextSecondaryBrush" Color="#FFB2B8C6" />
+    <SolidColorBrush x:Key="YomoriTextTertiaryBrush" Color="#FF828999" />
+    <SolidColorBrush x:Key="YomoriTextIdleBrush" Color="#FFA0A7B5" />
+    <SolidColorBrush x:Key="YomoriIdleDecorBrush" Color="#FF7E8594" />
+    <SolidColorBrush x:Key="YomoriUiAccentBrush" Color="#FF5CC8FF" />
+    <SolidColorBrush x:Key="YomoriSuccessBrush" Color="#FF5EE09B" />
+    <SolidColorBrush x:Key="YomoriStatusConnectedBrush" Color="#FF5EE09B" />
+    <SolidColorBrush x:Key="YomoriWarningBrush" Color="#FFFFC457" />
+    <SolidColorBrush x:Key="YomoriStatusBusyBrush" Color="#FFFFC457" />
+    <SolidColorBrush x:Key="YomoriDangerSemanticBrush" Color="#FFFF6E6E" />
 
-    <!-- ===== 云母主题：让 Mica / Acrylic 透出到全界面 ===== -->
+    <!-- 云母透出 -->
     <SolidColorBrush x:Key="NavigationViewContentBackground" Color="Transparent" />
-    <SolidColorBrush x:Key="NavigationViewDefaultPaneBackground" Color="Transparent" />
 
-    <!-- 停止 / 紧急停止：高对比危险操作按钮 -->
     <Style x:Key="DangerButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
         <Setter Property="Foreground" Value="White" />
         <Setter Property="BorderThickness" Value="0" />
     </Style>
 
-    <!-- 通用 Fluent 2 半透明云母卡片 -->
+    <!-- Fluent 2 圆角卡片（12px 大圆角 + 1px 微光边缘） -->
     <Style x:Key="YomoriCardStyle" TargetType="Border">
         <Setter Property="Background" Value="{ThemeResource YomoriSurface1TranslucentBrush}" />
         <Setter Property="BorderBrush" Value="{ThemeResource YomoriSemanticBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="CornerRadius" Value="12" />
         <Setter Property="Padding" Value="16" />
     </Style>
 
-    <!-- 状态条标签 / 数值 -->
+    <!-- 双色调圆角矩形图标底座（Squircle） -->
+    <Style x:Key="YomoriIconSquircleStyle" TargetType="Border">
+        <Setter Property="Width" Value="38" />
+        <Setter Property="Height" Value="38" />
+        <Setter Property="CornerRadius" Value="10" />
+        <Setter Property="Background" Value="{ThemeResource YomoriAccentTintBrush}" />
+    </Style>
+
     <Style x:Key="StatusLabelStyle" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="12" />
-        <Setter Property="Foreground" Value="{ThemeResource YomoriTextSecondaryBrush}" />
+        <Setter Property="FontSize" Value="11" />
+        <Setter Property="Foreground" Value="{ThemeResource YomoriTextTertiaryBrush}" />
         <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
 
     <Style x:Key="StatusValueStyle" TargetType="TextBlock">
         <Setter Property="FontSize" Value="13" />
-        <Setter Property="FontWeight" Value="Medium" />
+        <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="Foreground" Value="{ThemeResource YomoriTextPrimaryBrush}" />
         <Setter Property="VerticalAlignment" Value="Center" />
         <Setter Property="TextTrimming" Value="CharacterEllipsis" />
     </Style>
 
-    <!-- 首页入口卡片：半透明云母底 + 细描边 -->
+    <!-- 首页 Bento 卡片 -->
     <Style x:Key="OverviewCardStyle" TargetType="Button">
         <Setter Property="HorizontalAlignment" Value="Stretch" />
         <Setter Property="VerticalAlignment" Value="Stretch" />
         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
         <Setter Property="VerticalContentAlignment" Value="Stretch" />
         <Setter Property="Padding" Value="0" />
-        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="CornerRadius" Value="12" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Background" Value="{ThemeResource YomoriSurface1TranslucentBrush}" />
         <Setter Property="BorderBrush" Value="{ThemeResource YomoriSemanticBorderBrush}" />
     </Style>
 
-    <!-- 表格行：鼠标悬停反馈 -->
     <Style x:Key="TaskRowStyle" TargetType="Border">
         <Setter Property="BorderBrush" Value="{ThemeResource DividerStrokeColorDefaultBrush}" />
         <Setter Property="BorderThickness" Value="0,0,0,1" />
@@ -183,21 +210,27 @@
         <Setter Property="MinHeight" Value="44" />
     </Style>
 
-    <!-- 字号层级：字重统一 Normal(400) / Medium(500) -->
+    <!-- Fluent 2 字阶体系 -->
     <Style x:Key="YomoriPageTitleStyle" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="24" />
-        <Setter Property="FontWeight" Value="Medium" />
+        <Setter Property="FontSize" Value="26" />
+        <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="Foreground" Value="{ThemeResource YomoriTextPrimaryBrush}" />
     </Style>
     <Style x:Key="YomoriColumnTitleStyle" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="16" />
-        <Setter Property="FontWeight" Value="Medium" />
+        <Setter Property="FontSize" Value="18" />
+        <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="Foreground" Value="{ThemeResource YomoriTextPrimaryBrush}" />
     </Style>
     <Style x:Key="YomoriGroupTitleStyle" TargetType="TextBlock">
         <Setter Property="FontSize" Value="14" />
-        <Setter Property="FontWeight" Value="Medium" />
+        <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="Foreground" Value="{ThemeResource YomoriTextPrimaryBrush}" />
+    </Style>
+    <Style x:Key="YomoriSectionEyebrowStyle" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{ThemeResource YomoriTextSecondaryBrush}" />
+        <Setter Property="Margin" Value="2,8,0,2" />
     </Style>
     <Style x:Key="YomoriBodyStyle" TargetType="TextBlock">
         <Setter Property="FontSize" Value="14" />
@@ -215,30 +248,28 @@
         <Setter Property="Foreground" Value="{ThemeResource YomoriTextTertiaryBrush}" />
     </Style>
 
-    <!-- 2px Accent 焦点环 -->
     <Style x:Key="YomoriFocusRingStyle" TargetType="Control">
         <Setter Property="FocusVisualPrimaryBrush" Value="{ThemeResource YomoriUiAccentBrush}" />
         <Setter Property="FocusVisualPrimaryThickness" Value="2" />
         <Setter Property="FocusVisualSecondaryThickness" Value="0" />
     </Style>
 
-    <!-- 图标化工具按钮：32×32 -->
     <Style x:Key="YomoriIconButtonStyle" TargetType="Button">
         <Setter Property="FocusVisualPrimaryBrush" Value="{ThemeResource YomoriUiAccentBrush}" />
         <Setter Property="FocusVisualPrimaryThickness" Value="2" />
         <Setter Property="FocusVisualSecondaryThickness" Value="0" />
-        <Setter Property="Width" Value="32" />
-        <Setter Property="Height" Value="32" />
-        <Setter Property="MinWidth" Value="32" />
-        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="Width" Value="34" />
+        <Setter Property="Height" Value="34" />
+        <Setter Property="MinWidth" Value="34" />
+        <Setter Property="MinHeight" Value="34" />
         <Setter Property="Padding" Value="0" />
-        <Setter Property="Background" Value="Transparent" />
-        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Background" Value="{ThemeResource YomoriSurface2Brush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource YomoriSemanticBorderBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Foreground" Value="{ThemeResource YomoriTextSecondaryBrush}" />
-        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="CornerRadius" Value="8" />
     </Style>
 
-    <!-- 危险操作描边按钮：透明底 + 1px 语义危险色描边 -->
     <Style x:Key="YomoriDangerOutlineButtonStyle" TargetType="Button">
         <Setter Property="FocusVisualPrimaryBrush" Value="{ThemeResource YomoriUiAccentBrush}" />
         <Setter Property="FocusVisualPrimaryThickness" Value="2" />
@@ -247,15 +278,14 @@
         <Setter Property="BorderBrush" Value="{ThemeResource YomoriDangerSemanticBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Foreground" Value="{ThemeResource YomoriDangerSemanticBrush}" />
-        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="CornerRadius" Value="8" />
     </Style>
 
-    <!-- 数据卡片：半透明云母表面 -->
     <Style x:Key="YomoriTaskCardStyle" TargetType="Border">
         <Setter Property="Background" Value="{ThemeResource YomoriSurface1TranslucentBrush}" />
         <Setter Property="BorderBrush" Value="{ThemeResource YomoriSemanticBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="CornerRadius" Value="12" />
         <Setter Property="Padding" Value="16" />
     </Style>
 

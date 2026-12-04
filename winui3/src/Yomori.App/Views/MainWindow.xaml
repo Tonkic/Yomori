@@ -24,32 +24,43 @@
                 IsHitTestVisible="False"
                 Visibility="Collapsed" />
 
-        <!-- ===== 自定义标题栏 ===== -->
-        <Grid x:Name="AppTitleBar" Height="44" Canvas.ZIndex="1">
+        <!-- ===== 自定义 Fluent 标题栏 ===== -->
+        <Grid x:Name="AppTitleBar" Height="46" Canvas.ZIndex="1">
             <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
 
-            <!-- P0-B：导航栏折叠按钮已移除 —— 统一使用 NavigationView 自带的 PaneToggleButton。 -->
-
-            <!-- 标题栏左侧徽标：直接用应用 logo。
-                 位图在代码里加载（AssetsDir/logo.png）—— unpackaged 运行时 XAML 里的
-                 ms-appx 相对路径取不到 exe 同级目录，必须走绝对路径。 -->
             <Image
                 x:Name="TitleBarLogo"
                 Grid.Column="1"
-                Width="22" Height="22" Margin="4,0,10,0"
+                Width="22" Height="22" Margin="14,0,10,0"
                 Stretch="Uniform"
                 AutomationProperties.Name="Yomori" />
 
             <TextBlock Grid.Column="2"
                        Text="Yomori"
-                       Style="{StaticResource CaptionTextBlockStyle}"
-                       VerticalAlignment="Center"
-                       Opacity="0.85" />
+                       FontSize="13"
+                       FontWeight="SemiBold"
+                       Foreground="{ThemeResource YomoriTextPrimaryBrush}"
+                       VerticalAlignment="Center" />
+
+            <Border Grid.Column="3"
+                    Margin="8,0,0,0"
+                    Padding="7,2"
+                    CornerRadius="8"
+                    VerticalAlignment="Center"
+                    Background="{ThemeResource YomoriAccentTintBrush}"
+                    BorderBrush="{ThemeResource YomoriSemanticBorderBrush}"
+                    BorderThickness="1">
+                <TextBlock Text="Fluent Studio"
+                           FontSize="10"
+                           FontWeight="SemiBold"
+                           Foreground="{ThemeResource YomoriUiAccentBrush}" />
+            </Border>
         </Grid>
 
         <!-- ===== 主体：NavigationView 外壳 ===== -->
@@ -61,43 +72,59 @@
                         IsBackButtonVisible="Collapsed"
                         IsSettingsVisible="False"
                         PaneDisplayMode="Left"
-                        OpenPaneLength="200"
+                        OpenPaneLength="232"
                         CompactPaneLength="48"
                         IsPaneOpen="True"
                         SelectionChanged="OnNavigationSelectionChanged"
                         ItemInvoked="OnNavigationItemInvoked">
 
             <NavigationView.MenuItems>
-                <NavigationViewItem Tag="home" Content="首页" Icon="Home" ToolTipService.ToolTip="首页" />
-                <NavigationViewItem Tag="tasks" Content="任务编排" Icon="List" ToolTipService.ToolTip="任务编排" />
-                <NavigationViewItem Tag="stats" Content="耗时统计" Icon="Clock" ToolTipService.ToolTip="耗时统计" />
-                <NavigationViewItem Tag="logs" Content="运行日志" Icon="Document" ToolTipService.ToolTip="运行日志" />
+                <NavigationViewItem Tag="home" Content="首页" ToolTipService.ToolTip="首页">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE80F;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Tag="tasks" Content="任务编排" ToolTipService.ToolTip="任务编排">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE8FD;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Tag="stats" Content="耗时统计" ToolTipService.ToolTip="耗时统计">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE9D9;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Tag="logs" Content="运行日志" ToolTipService.ToolTip="运行日志">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE8A5;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
 
-                <!-- 「会话通道」= 父项：点它本身只展开/收起子菜单，不导航（多画面入口在子项）；
-                     它下面的子菜单才是各条通道单独的画面 + 通道管理。
-                     子项由 MainWindow.RebuildChannelMenuItems() 按已配置/在跑的通道重建，
-                     这里留一个「通道管理…」兜底，保证它一上来就是「带子项的父项」形态。
-
-                     ⚠️ SelectsOnInvoked="False" 是这里的关键：不写它的话，点父项会先把
-                     SelectedItem 设成父项 → SelectionChanged 拿着 tag="channels" 去 NavigateTo
-                     → 被映射成「多画面」跳走，看上去和点子项「多画面」一模一样。
-                     （ItemInvoked 里那句"父项只展开不导航"排在 SelectionChanged 之后，救不了。） -->
                 <NavigationViewItem x:Name="ChannelsNavItem"
                                     Tag="channels"
                                     Content="会话通道"
-                                    Icon="People"
                                     ToolTipService.ToolTip="会话通道"
                                     SelectsOnInvoked="False"
                                     IsExpanded="True">
-                    <!-- 子项必须放进 MenuItems 属性元素：直接写成子元素会被当成 Content（WMC0035） -->
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE7F4;" />
+                    </NavigationViewItem.Icon>
                     <NavigationViewItem.MenuItems>
-                        <NavigationViewItem Tag="channel-mgmt" Content="通道管理…" Icon="Setting" />
+                        <NavigationViewItem Tag="channel-mgmt" Content="通道管理…">
+                            <NavigationViewItem.Icon>
+                                <FontIcon Glyph="&#xE774;" />
+                            </NavigationViewItem.Icon>
+                        </NavigationViewItem>
                     </NavigationViewItem.MenuItems>
                 </NavigationViewItem>
             </NavigationView.MenuItems>
 
             <NavigationView.FooterMenuItems>
-                <NavigationViewItem Tag="settings" Content="设置" Icon="Setting" ToolTipService.ToolTip="设置" />
+                <NavigationViewItem Tag="settings" Content="全局设置" ToolTipService.ToolTip="全局设置">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE713;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
             </NavigationView.FooterMenuItems>
 
             <NavigationView.Content>
@@ -107,7 +134,7 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
-                    <!-- 左：运行控制栏 + 页面容器 -->
+                    <!-- 左：悬浮式指令坞 + 页面容器 -->
                     <Grid Grid.Column="0">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
@@ -115,12 +142,14 @@
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
 
-                        <!-- 运行控制栏 -->
+                        <!-- 悬浮式 Fluent 指令坞 -->
                         <Border Grid.Row="0"
-                                Padding="16,8"
+                                Margin="16,6,16,6"
+                                Padding="12,8"
+                                CornerRadius="12"
                                 Background="{ThemeResource YomoriSurface1TranslucentBrush}"
                                 BorderBrush="{ThemeResource YomoriSemanticBorderBrush}"
-                                BorderThickness="0,0,0,1">
+                                BorderThickness="1">
                             <Grid ColumnSpacing="8">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
@@ -451,11 +480,12 @@
                          贴窗口边缘的三个角同样被窗口裁成直角。 -->
                     <Border x:Name="SideStatusPanel"
                             Grid.Column="1"
-                            Width="176"
+                            Width="196"
+                            Margin="0,6,12,14"
                             HorizontalAlignment="Right"
-                            CornerRadius="8,0,0,8"
+                            CornerRadius="12"
                             BorderBrush="{ThemeResource YomoriSemanticBorderBrush}"
-                            BorderThickness="1,0,0,0"
+                            BorderThickness="1"
                             Background="{ThemeResource YomoriSurface1TranslucentBrush}">
 
                         <Grid>
@@ -470,22 +500,25 @@
                                 </Grid.RowDefinitions>
 
                                 <!-- 头部：标题 + 收起按钮 -->
-                                <Grid Grid.Row="0" Margin="14,8,8,6" ColumnSpacing="6">
+                                <Grid Grid.Row="0" Margin="14,10,8,6" ColumnSpacing="6">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
 
-                                    <TextBlock Grid.Column="0"
-                                               Text="执行状态"
-                                               Style="{StaticResource YomoriCaptionStyle}"
-                                               VerticalAlignment="Center"
-                                               TextWrapping="NoWrap"
-                                               TextTrimming="CharacterEllipsis" />
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <FontIcon Glyph="&#xE9D9;" FontSize="12" Foreground="{ThemeResource YomoriUiAccentBrush}" />
+                                        <TextBlock Text="运行态势"
+                                                   Style="{StaticResource YomoriSectionEyebrowStyle}"
+                                                   Margin="0"
+                                                   VerticalAlignment="Center"
+                                                   TextWrapping="NoWrap" />
+                                    </StackPanel>
 
                                     <Button Grid.Column="1"
                                             Width="28" Height="28"
                                             Padding="0"
+                                            CornerRadius="6"
                                             Background="Transparent"
                                             BorderThickness="0"
                                             Click="OnToggleSideStatus"
@@ -495,59 +528,72 @@
                                     </Button>
                                 </Grid>
 
-                                <!-- 状态值 + 总进度 -->
-                                <StackPanel Grid.Row="1" Margin="14,0,14,10" Spacing="8">
-                                    <StackPanel Orientation="Horizontal" Spacing="8">
-                                        <Grid Width="10" Height="10" VerticalAlignment="Center">
-                                            <Ellipse x:Name="SideDotActive" Width="8" Height="8"
-                                                     Fill="{ThemeResource YomoriUiAccentBrush}"
-                                                     Visibility="Collapsed" />
-                                            <Ellipse x:Name="SideDotAbnormal" Width="8" Height="8"
-                                                     Fill="{ThemeResource YomoriDangerSemanticBrush}"
-                                                     Visibility="Collapsed" />
-                                            <Ellipse x:Name="SideDotIdle" Width="8" Height="8"
-                                                     Fill="{ThemeResource YomoriIdleDecorBrush}" />
-                                        </Grid>
+                                <!-- 状态胶囊 + 双指标迷你卡 -->
+                                <StackPanel Grid.Row="1" Margin="12,0,12,10" Spacing="8">
+                                    <Border Padding="10,8" CornerRadius="10"
+                                            Background="{ThemeResource YomoriSurface2Brush}"
+                                            BorderBrush="{ThemeResource YomoriSemanticBorderBrush}"
+                                            BorderThickness="1">
+                                        <StackPanel Spacing="6">
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <Grid Width="10" Height="10" VerticalAlignment="Center">
+                                                    <Ellipse x:Name="SideDotActive" Width="8" Height="8"
+                                                             Fill="{ThemeResource YomoriUiAccentBrush}"
+                                                             Visibility="Collapsed" />
+                                                    <Ellipse x:Name="SideDotAbnormal" Width="8" Height="8"
+                                                             Fill="{ThemeResource YomoriDangerSemanticBrush}"
+                                                             Visibility="Collapsed" />
+                                                    <Ellipse x:Name="SideDotIdle" Width="8" Height="8"
+                                                             Fill="{ThemeResource YomoriIdleDecorBrush}" />
+                                                </Grid>
 
-                                        <TextBlock x:Name="SideStatusValue"
-                                                   Text="空闲"
-                                                   FontSize="15"
-                                                   FontWeight="Medium"
-                                                   Foreground="{ThemeResource YomoriTextPrimaryBrush}"
-                                                   VerticalAlignment="Center"
-                                                   TextWrapping="NoWrap"
-                                                   TextTrimming="CharacterEllipsis" />
-                                    </StackPanel>
+                                                <TextBlock x:Name="SideStatusValue"
+                                                           Text="空闲"
+                                                           FontSize="15"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="{ThemeResource YomoriTextPrimaryBrush}"
+                                                           VerticalAlignment="Center"
+                                                           TextWrapping="NoWrap"
+                                                           TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
 
-                                    <ProgressBar x:Name="SideProgressBar"
-                                                 Minimum="0" Maximum="1" Value="0"
-                                                 Height="6" />
+                                            <ProgressBar x:Name="SideProgressBar"
+                                                         Minimum="0" Maximum="1" Value="0"
+                                                         Height="6" />
+                                        </StackPanel>
+                                    </Border>
 
                                     <Grid ColumnSpacing="6">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6">
-                                            <TextBlock Text="总进度"
-                                                       Style="{StaticResource YomoriOverlineStyle}"
-                                                       VerticalAlignment="Center"
-                                                       TextWrapping="NoWrap" />
-                                            <TextBlock x:Name="SideProgressText"
-                                                       Text="0 / 0 项"
-                                                       FontSize="12"
-                                                       FontWeight="Medium"
-                                                       Foreground="{ThemeResource YomoriTextPrimaryBrush}"
-                                                       VerticalAlignment="Center"
-                                                       TextWrapping="NoWrap"
-                                                       TextTrimming="CharacterEllipsis" />
-                                        </StackPanel>
-                                        <TextBlock Grid.Column="1" x:Name="SideElapsedText"
-                                                   Text="--:--:--"
-                                                   Style="{StaticResource YomoriCaptionStyle}"
-                                                   VerticalAlignment="Center"
-                                                   HorizontalAlignment="Right"
-                                                   TextWrapping="NoWrap" />
+                                        <Border Grid.Column="0" Padding="8,6" CornerRadius="8"
+                                                Background="{ThemeResource YomoriSurface2Brush}">
+                                            <StackPanel Spacing="2">
+                                                <TextBlock Text="完成进度" Style="{StaticResource YomoriOverlineStyle}" />
+                                                <TextBlock x:Name="SideProgressText"
+                                                           Text="0 / 0 项"
+                                                           FontSize="12"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="{ThemeResource YomoriTextPrimaryBrush}"
+                                                           TextWrapping="NoWrap"
+                                                           TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+                                        </Border>
+                                        <Border Grid.Column="1" Padding="8,6" CornerRadius="8"
+                                                Background="{ThemeResource YomoriSurface2Brush}">
+                                            <StackPanel Spacing="2">
+                                                <TextBlock Text="累计耗时" Style="{StaticResource YomoriOverlineStyle}" />
+                                                <TextBlock x:Name="SideElapsedText"
+                                                           Text="--:--:--"
+                                                           FontSize="12"
+                                                           FontFamily="Cascadia Mono, Consolas, monospace"
+                                                           FontWeight="Medium"
+                                                           Foreground="{ThemeResource YomoriTextPrimaryBrush}"
+                                                           TextWrapping="NoWrap" />
+                                            </StackPanel>
+                                        </Border>
                                     </Grid>
 
                                     <Border x:Name="SideAbnormalBox"

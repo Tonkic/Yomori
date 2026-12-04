@@ -6,96 +6,159 @@
     xmlns:helpers="using:Yomori.Helpers"
     xmlns:vm="using:Yomori.ViewModels">
 
-    <Grid Padding="16,12" RowSpacing="10">
+    <Grid Padding="14,8,14,12" RowSpacing="12">
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <TextBlock Grid.Row="0" Text="耗时统计" Style="{StaticResource YomoriColumnTitleStyle}" />
+        <!-- ===== 顶部工具坞 ===== -->
+        <Border Grid.Row="0"
+                Padding="16,12"
+                CornerRadius="12"
+                Background="{ThemeResource YomoriSurface1TranslucentBrush}"
+                BorderBrush="{ThemeResource YomoriSemanticBorderBrush}"
+                BorderThickness="1">
+            <Grid ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
 
-        <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-            <Button Click="OnRefresh"
-                    CornerRadius="6"
-                    BorderBrush="{ThemeResource YomoriUiAccentBrush}"
-                    BorderThickness="1"
-                    Foreground="{ThemeResource YomoriUiAccentBrush}"
-                    Background="Transparent">
-                <StackPanel Orientation="Horizontal" Spacing="6">
-                    <FontIcon Glyph="&#xE72C;" FontSize="13" />
-                    <TextBlock Text="刷新统计" />
+                <Border Grid.Column="0" Width="38" Height="38" CornerRadius="10"
+                        Background="{ThemeResource YomoriPurpleTintBrush}">
+                    <FontIcon Glyph="&#xE9D9;" FontSize="17"
+                              Foreground="{ThemeResource YomoriPurpleAccentBrush}"
+                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+
+                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="耗时统计" Style="{StaticResource YomoriColumnTitleStyle}" />
+                    <TextBlock Text="汇总本机与各远程会话通道的历史执行次数与加权平均耗时" Style="{StaticResource YomoriCaptionStyle}" />
                 </StackPanel>
-            </Button>
-            <Button Width="32" Height="32" Padding="0" Click="OnOpenFolder"
-                    Style="{StaticResource YomoriIconButtonStyle}"
-                    AutomationProperties.Name="打开本机统计目录"
-                    ToolTipService.ToolTip="打开本机统计目录">
-                <FontIcon Glyph="&#xE838;" FontSize="16" />
-            </Button>
-            <Button Width="32" Height="32" Padding="0" Click="OnOpenBridgeFolder"
-                    Style="{StaticResource YomoriIconButtonStyle}"
-                    AutomationProperties.Name="打开桥目录"
-                    ToolTipService.ToolTip="打开桥目录">
-                <FontIcon Glyph="&#xE8A5;" FontSize="16" />
-            </Button>
-            <TextBlock x:Name="RefreshStatusText" Text="" VerticalAlignment="Center"
-                       FontSize="11" Foreground="{ThemeResource YomoriTextTertiaryBrush}"
-                       TextWrapping="NoWrap" Visibility="Collapsed"
-                       AutomationProperties.LiveSetting="Polite" />
-        </StackPanel>
 
-        <!-- KPI：总数 / 加权平均 / 最近完成。 -->
-        <Grid Grid.Row="2" ColumnSpacing="10" Height="76" Margin="0,2,0,0">
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <TextBlock x:Name="RefreshStatusText" Text="" VerticalAlignment="Center"
+                               FontSize="12" FontWeight="SemiBold"
+                               Foreground="{ThemeResource YomoriStatusConnectedBrush}"
+                               TextWrapping="NoWrap" Visibility="Collapsed"
+                               AutomationProperties.LiveSetting="Polite" />
+                    <Button Click="OnRefresh" Style="{StaticResource AccentButtonStyle}">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE72C;" FontSize="13" />
+                            <TextBlock Text="刷新统计" />
+                        </StackPanel>
+                    </Button>
+                    <Button Click="OnOpenFolder"
+                            AutomationProperties.Name="打开本机统计目录"
+                            ToolTipService.ToolTip="打开本机统计目录">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE838;" FontSize="13" />
+                            <TextBlock Text="统计目录" />
+                        </StackPanel>
+                    </Button>
+                    <Button Click="OnOpenBridgeFolder"
+                            AutomationProperties.Name="打开桥目录"
+                            ToolTipService.ToolTip="打开远程会话代理统计桥目录">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE8A5;" FontSize="13" />
+                            <TextBlock Text="桥目录" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- ===== Bento KPI 三栏指标卡 ===== -->
+        <Grid Grid.Row="1" ColumnSpacing="12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
-            <Border Grid.Column="0" Padding="16,12" CornerRadius="8"
+
+            <Border Grid.Column="0" Padding="18,14" CornerRadius="12"
                     Background="{ThemeResource YomoriSurface1TranslucentBrush}"
                     BorderBrush="{ThemeResource YomoriSemanticBorderBrush}" BorderThickness="1">
-                <StackPanel Spacing="2">
-                    <TextBlock Text="{x:Bind VM.StatsTotalCount, Mode=OneWay}"
-                               FontSize="24" FontWeight="Medium"
-                               Foreground="{ThemeResource YomoriUiAccentBrush}" />
-                    <TextBlock Text="总运行次数" Style="{StaticResource YomoriCaptionStyle}" />
-                </StackPanel>
+                <Grid ColumnSpacing="14">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Border Grid.Column="0" Width="44" Height="44" CornerRadius="11" VerticalAlignment="Center"
+                            Background="{ThemeResource YomoriAccentTintBrush}">
+                        <FontIcon Glyph="&#xE768;" FontSize="18" Foreground="{ThemeResource YomoriUiAccentBrush}"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                        <TextBlock Text="总运行次数" Style="{StaticResource YomoriCaptionStyle}" />
+                        <TextBlock Text="{x:Bind VM.StatsTotalCount, Mode=OneWay}"
+                                   FontSize="26" FontWeight="SemiBold"
+                                   Foreground="{ThemeResource YomoriTextPrimaryBrush}" />
+                    </StackPanel>
+                </Grid>
             </Border>
-            <Border Grid.Column="1" Padding="16,12" CornerRadius="8"
+
+            <Border Grid.Column="1" Padding="18,14" CornerRadius="12"
                     Background="{ThemeResource YomoriSurface1TranslucentBrush}"
                     BorderBrush="{ThemeResource YomoriSemanticBorderBrush}" BorderThickness="1">
-                <StackPanel Spacing="2">
-                    <TextBlock Text="{x:Bind VM.StatsAverageText, Mode=OneWay}"
-                               FontSize="24" FontWeight="Medium"
-                               Foreground="{ThemeResource YomoriUiAccentBrush}" />
-                    <TextBlock Text="平均耗时" Style="{StaticResource YomoriCaptionStyle}" />
-                </StackPanel>
+                <Grid ColumnSpacing="14">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Border Grid.Column="0" Width="44" Height="44" CornerRadius="11" VerticalAlignment="Center"
+                            Background="{ThemeResource YomoriPurpleTintBrush}">
+                        <FontIcon Glyph="&#xE916;" FontSize="18" Foreground="{ThemeResource YomoriPurpleAccentBrush}"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                        <TextBlock Text="加权平均耗时" Style="{StaticResource YomoriCaptionStyle}" />
+                        <TextBlock Text="{x:Bind VM.StatsAverageText, Mode=OneWay}"
+                                   FontSize="26" FontWeight="SemiBold"
+                                   Foreground="{ThemeResource YomoriTextPrimaryBrush}" />
+                    </StackPanel>
+                </Grid>
             </Border>
-            <Border Grid.Column="2" Padding="16,12" CornerRadius="8"
+
+            <Border Grid.Column="2" Padding="18,14" CornerRadius="12"
                     Background="{ThemeResource YomoriSurface1TranslucentBrush}"
                     BorderBrush="{ThemeResource YomoriSemanticBorderBrush}" BorderThickness="1">
-                <StackPanel Spacing="2">
-                    <TextBlock Text="{x:Bind VM.StatsLastTime, Mode=OneWay}"
-                               FontSize="24" FontWeight="Medium"
-                               Foreground="{ThemeResource YomoriUiAccentBrush}"
-                               TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                    <TextBlock Text="最近完成" Style="{StaticResource YomoriCaptionStyle}" />
-                </StackPanel>
+                <Grid ColumnSpacing="14">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Border Grid.Column="0" Width="44" Height="44" CornerRadius="11" VerticalAlignment="Center"
+                            Background="{ThemeResource YomoriSuccessTintBrush}">
+                        <FontIcon Glyph="&#xE73E;" FontSize="18" Foreground="{ThemeResource YomoriStatusConnectedBrush}"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                        <TextBlock Text="最近完成时间" Style="{StaticResource YomoriCaptionStyle}" />
+                        <TextBlock Text="{x:Bind VM.StatsLastTime, Mode=OneWay}"
+                                   FontSize="17" FontWeight="SemiBold"
+                                   Foreground="{ThemeResource YomoriTextPrimaryBrush}"
+                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                    </StackPanel>
+                </Grid>
             </Border>
         </Grid>
 
-        <Border Grid.Row="3"
+        <!-- ===== 明细数据表卡片 ===== -->
+        <Border Grid.Row="2"
                 BorderBrush="{ThemeResource YomoriSemanticBorderBrush}"
                 BorderThickness="1"
-                CornerRadius="8"
+                CornerRadius="12"
                 Background="{ThemeResource YomoriSurface1TranslucentBrush}">
             <Grid>
                 <ListView ItemsSource="{x:Bind VM.StatRows, Mode=OneWay}"
                           SelectionMode="None">
                     <ListView.Header>
-                        <Grid Padding="14,10" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
+                        <Grid Padding="16,12" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1"
+                              Background="{ThemeResource YomoriSurface2Brush}" CornerRadius="12,12,0,0">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="3*" />
                                 <ColumnDefinition Width="1.2*" />
@@ -104,17 +167,17 @@
                                 <ColumnDefinition Width="1.4*" />
                                 <ColumnDefinition Width="2.4*" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="脚本名称" FontWeight="Medium" Foreground="{ThemeResource YomoriTextSecondaryBrush}" />
-                            <TextBlock Grid.Column="1" Text="来源" FontWeight="Medium" Foreground="{ThemeResource YomoriTextSecondaryBrush}" />
-                            <TextBlock Grid.Column="2" Text="次数" FontWeight="Medium" TextAlignment="Center" Foreground="{ThemeResource YomoriTextSecondaryBrush}" />
-                            <TextBlock Grid.Column="3" Text="平均耗时" FontWeight="Medium" TextAlignment="Center" Foreground="{ThemeResource YomoriTextSecondaryBrush}" />
-                            <TextBlock Grid.Column="4" Text="最近耗时" FontWeight="Medium" TextAlignment="Center" Foreground="{ThemeResource YomoriTextSecondaryBrush}" />
-                            <TextBlock Grid.Column="5" Text="最近完成时间" FontWeight="Medium" Foreground="{ThemeResource YomoriTextSecondaryBrush}" />
+                            <TextBlock Grid.Column="0" Text="脚本 / 任务名称" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource YomoriTextSecondaryBrush}" />
+                            <TextBlock Grid.Column="1" Text="执行来源" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource YomoriTextSecondaryBrush}" />
+                            <TextBlock Grid.Column="2" Text="次数" FontSize="12" FontWeight="SemiBold" TextAlignment="Center" Foreground="{ThemeResource YomoriTextSecondaryBrush}" />
+                            <TextBlock Grid.Column="3" Text="平均耗时" FontSize="12" FontWeight="SemiBold" TextAlignment="Center" Foreground="{ThemeResource YomoriTextSecondaryBrush}" />
+                            <TextBlock Grid.Column="4" Text="最近耗时" FontSize="12" FontWeight="SemiBold" TextAlignment="Center" Foreground="{ThemeResource YomoriTextSecondaryBrush}" />
+                            <TextBlock Grid.Column="5" Text="最近完成时间" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource YomoriTextSecondaryBrush}" />
                         </Grid>
                     </ListView.Header>
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="vm:StatRow">
-                            <Grid Padding="14,6">
+                            <Grid Padding="16,8">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="3*" />
                                     <ColumnDefinition Width="1.2*" />
@@ -123,44 +186,48 @@
                                     <ColumnDefinition Width="1.4*" />
                                     <ColumnDefinition Width="2.4*" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
-                                <Border Grid.Column="1" Padding="6,2" CornerRadius="10"
-                                        HorizontalAlignment="Left"
-                                        Background="{ThemeResource YomoriSurface2Brush}">
+                                <TextBlock Grid.Column="0" Text="{x:Bind Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                <Border Grid.Column="1" Padding="8,2" CornerRadius="999"
+                                        HorizontalAlignment="Left" VerticalAlignment="Center"
+                                        Background="{ThemeResource YomoriSurface2Brush}"
+                                        BorderBrush="{ThemeResource YomoriSemanticBorderBrush}"
+                                        BorderThickness="1">
                                     <Grid>
                                         <TextBlock Text="{x:Bind Source, Mode=OneWay}"
-                                                   FontSize="11" TextTrimming="CharacterEllipsis"
-                                                   Foreground="{ThemeResource YomoriSuccessBrush}"
+                                                   FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                                                   Foreground="{ThemeResource YomoriStatusConnectedBrush}"
                                                    Visibility="{x:Bind helpers:XamlHelpers.ToVisibility(IsLocalSource), Mode=OneWay}" />
                                         <TextBlock Text="{x:Bind Source, Mode=OneWay}"
-                                                   FontSize="11" TextTrimming="CharacterEllipsis"
+                                                   FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
                                                    Foreground="{ThemeResource YomoriUiAccentBrush}"
                                                    Visibility="{x:Bind helpers:XamlHelpers.ToVisibilityInverse(IsLocalSource), Mode=OneWay}" />
                                     </Grid>
                                 </Border>
-                                <TextBlock Grid.Column="2" Text="{x:Bind Count}" TextAlignment="Center" />
-                                <TextBlock Grid.Column="3" Text="{x:Bind AverageText}" TextAlignment="Center" />
-                                <TextBlock Grid.Column="4" Text="{x:Bind LastText}" TextAlignment="Center" />
-                                <TextBlock Grid.Column="5" Text="{x:Bind LastTime, Mode=OneWay}" Foreground="{ThemeResource YomoriTextTertiaryBrush}" />
+                                <TextBlock Grid.Column="2" Text="{x:Bind Count}" TextAlignment="Center" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="3" Text="{x:Bind AverageText}" TextAlignment="Center" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="4" Text="{x:Bind LastText}" TextAlignment="Center" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="5" Text="{x:Bind LastTime, Mode=OneWay}" Foreground="{ThemeResource YomoriTextTertiaryBrush}" VerticalAlignment="Center" />
                             </Grid>
                         </DataTemplate>
                     </ListView.ItemTemplate>
                 </ListView>
 
-                <!-- 空状态：任务交给会话通道执行时统计落在代理那边，全空时要解释清楚，别让人以为模块坏了 -->
+                <!-- 空状态 -->
                 <StackPanel Visibility="{x:Bind VM.StatsEmptyVisibility, Mode=OneWay}"
                             HorizontalAlignment="Center" VerticalAlignment="Center"
-                            MaxWidth="460" Spacing="8">
-                    <TextBlock Text="暂无统计数据" Style="{StaticResource YomoriColumnTitleStyle}"
+                            MaxWidth="460" Spacing="10">
+                    <Border Width="52" Height="52" CornerRadius="14" HorizontalAlignment="Center"
+                            Background="{ThemeResource YomoriPurpleTintBrush}">
+                        <FontIcon Glyph="&#xE9D9;" FontSize="22" Foreground="{ThemeResource YomoriPurpleAccentBrush}"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <TextBlock Text="暂无历史耗时数据" Style="{StaticResource YomoriColumnTitleStyle}"
                                TextAlignment="Center" />
-                    <TextBlock Text="任务跑完一轮后，本机与各通道耗时会汇总到这里。"
+                    <TextBlock Text="任务队列执行完一轮后，本机与各远程会话通道的统计记录会自动汇总至此。"
                                Style="{StaticResource YomoriCaptionStyle}" TextAlignment="Center"
                                TextWrapping="Wrap" />
-                    <Button Content="了解如何部署代理" HorizontalAlignment="Center"
+                    <Button Content="打开远程统计桥目录" HorizontalAlignment="Center"
                             Click="OnOpenBridgeFolder" />
-                    <TextBlock Text="若刚更新过程序，请重新部署会话代理后重跑一轮。"
-                               Style="{StaticResource YomoriCaptionStyle}" TextAlignment="Center"
-                               TextWrapping="Wrap" />
                 </StackPanel>
             </Grid>
         </Border>
