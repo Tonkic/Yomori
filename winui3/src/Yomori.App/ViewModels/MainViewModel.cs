@@ -2123,13 +2123,12 @@ public sealed class MainViewModel : ObservableObject
 
         if (options.IncludePasswords)
         {
-            // 从凭据管理器现取明文密码，填进副本。Clone 里已经清过一次了，
-            // 这里填的是**只用于导出、随后就丢**的那份。
-            rdp.ExportPassword = RdpCredentialStore.Read(rdp.TargetHost, rdp.TargetUser) ?? string.Empty;
+            // 从凭据管理器现取明文密码（含 127.0.0.2 → 127.0.0.1 升级回落兼容）
+            rdp.ExportPassword = RdpSessionService.TryLoadPassword(rdp.TargetHost, rdp.TargetUser) ?? string.Empty;
 
             foreach (var channel in rdp.Channels)
             {
-                channel.ExportPassword = RdpCredentialStore.Read(channel.Host, channel.User) ?? string.Empty;
+                channel.ExportPassword = RdpSessionService.TryLoadPassword(channel.Host, channel.User) ?? string.Empty;
             }
         }
         else
@@ -6250,8 +6249,8 @@ public sealed class MainViewModel : ObservableObject
         var key = channelId ?? string.Empty;
         var normalized = RdpTargets.Normalize(host);
 
-        // 按「主机 + 账户」取凭据：多通道并行时，同主机不同账户各有各的密码
-        var password = RdpCredentialStore.Read(normalized, targetUser);
+        // 按「主机 + 账户」取凭据（走 ResolvePassword 兼容 127.0.0.1 升级到 127.0.0.2 的历史凭据键）
+        var password = RdpSessionService.ResolvePassword(normalized, targetUser);
         if (password is null)
         {
             message = "该主机还没有保存凭据，请先在「会话通道」页点「保存凭据」。";
