@@ -251,6 +251,7 @@ typedef struct
 	volatile LONG direct_suppressed;
 	volatile LONG session_decode_paused;
 	int direct_clip_allow_full;
+	ULONGLONG direct_zero_hb_tick;
 	int gfx_has_held_ack;
 	uint32_t gfx_held_ack_count;
 	uint32_t gfx_held_q_head;
@@ -1395,6 +1396,31 @@ static UINT ycn_gfx_close(RdpgfxClientContext* ctx)
 }
 
 static volatile LONG g_global_decode_paused = 0;
+
+/* 实验开关（仅 direct_gpu use_gfx == 2）：
+ *   YOMORI_DIRECT_SUPPRESS_MODE = "zero"    → 发送 SuppressOutput(0, NULL) 彻底停推图形帧
+ *   YOMORI_DIRECT_SUPPRESS_MODE = "zero_hb" → SuppressOutput(0) + 每 20s 极短脉冲保活
+ *   其他 / 未设                              → 现有 1×1 裁剪区 SuppressOutput(1, {0,0,1,1})
+ *   YOMORI_DIRECT_NO_GFX = "1"              → 关闭 RDPEGFX 管线，仅靠轻量传统 GDI 兜底首连 */
+static int ycn_direct_suppress_mode(void)
+{
+	char buf[32] = { 0 };
+	DWORD n = GetEnvironmentVariableA("YOMORI_DIRECT_SUPPRESS_MODE", buf, sizeof(buf));
+	if (n == 0 || n >= sizeof(buf))
+		return 0;
+	if (_stricmp(buf, "zero") == 0)
+		return 1;
+	if (_stricmp(buf, "zero_hb") == 0)
+		return 2;
+	return 0;
+}
+
+static BOOL ycn_direct_no_gfx(void)
+{
+	char buf[16] = { 0 };
+	DWORD n = GetEnvironmentVariableA("YOMORI_DIRECT_NO_GFX", buf, sizeof(buf));
+	return (n > 0 && n < sizeof(buf) && buf[0] != '0') ? TRUE : FALSE;
+}
 
 /* direct_gpu（use_gfx == 2）的统一裁剪与零解码判定：
  * 只要处于以下任一状态，就应将服务端裁剪至 1×1 并跳过客户端 RFX/GDI 解码：
@@ -3166,7 +3192,7 @@ static BOOL ycn_load_channels(freerdp* instance)
 		}
 	}
 	wantAudio = (s && s->enable_audio) ? TRUE : FALSE;
-	useGfx = (s && s->use_gfx) ? TRUE : FALSE;
+	useGfx = (s && s->use_gfx && !(s->use_gfx == 2 && ycn_direct_no_gfx())) ? TRUE : FALSE;
 	decodePolicy = s ? s->decode_effective_policy : YCN_DECODE_POLICY_LEGACY;
 	LeaveCriticalSection(&g_lock);
 
@@ -3262,7 +3288,7 @@ static BOOL ycn_pre_connect(freerdp* instance)
 		{
 			s = &g_sessions[i];
 			decode_policy = s->decode_effective_policy;
-			use_gfx = s->use_gfx ? TRUE : FALSE;
+			use_gfx = (s->use_gfx && !(s->use_gfx == 2 && ycn_direct_no_gfx())) ? TRUE : FALSE;
 			break;
 		}
 	}
@@ -3656,14 +3682,28 @@ static DWORD WINAPI event_loop(LPVOID arg)
 
 					if (update && update->SuppressOutput)
 					{
-						BOOL sent = update->SuppressOutput(
-							instance->context,
-							1 /* ALLOW_DISPLAY_UPDATES */,
-							suppress_allow ? &full : &tiny);
-						WLog_INFO(TAG, "direct_gpu clip suppress: allow_full=%d sent=%d rect=%ux%u",
-						          suppress_allow, sent,
-						          suppress_allow ? desktop_w : 1u,
-						          suppress_allow ? desktop_h : 1u);
+						int sup_mode = ycn_direct_suppress_mode();
+						BOOL sent;
+						if (!suppress_allow && sup_mode != 0)
+						{
+							sent = update->SuppressOutput(
+								instance->context,
+								0 /* SUPPRESS_DISPLAY_UPDATES */,
+								NULL);
+							s->direct_zero_hb_tick = GetTickCount64();
+							WLog_INFO(TAG, "direct_gpu zero suppress: mode=%d sent=%d", sup_mode, sent);
+						}
+						else
+						{
+							sent = update->SuppressOutput(
+								instance->context,
+								1 /* ALLOW_DISPLAY_UPDATES */,
+								suppress_allow ? &full : &tiny);
+							WLog_INFO(TAG, "direct_gpu clip suppress: allow_full=%d sent=%d rect=%ux%u",
+							          suppress_allow, sent,
+							          suppress_allow ? desktop_w : 1u,
+							          suppress_allow ? desktop_h : 1u);
+						}
 					}
 					if (suppress_allow)
 					{
@@ -3744,6 +3784,26 @@ static DWORD WINAPI event_loop(LPVOID arg)
 				if (do_hb && hb_gfx && hb_send)
 				{
 					(void)hb_send(hb_gfx, &hb_pdu);
+				}
+			}
+
+			/* zero_hb 实验模式：处于 SuppressOutput(0) 期间每 20s 极短脉冲一次 1×1 允许再关回 0 */
+			if (s->use_gfx == 2 && ycn_direct_suppress_mode() == 2 &&
+			    ycn_direct_skip_decode(s))
+			{
+				ULONGLONG now_hb = GetTickCount64();
+				if (s->direct_zero_hb_tick == 0)
+					s->direct_zero_hb_tick = now_hb;
+				else if (now_hb - s->direct_zero_hb_tick >= 20000ULL)
+				{
+					rdpUpdate* upd = instance->context->update;
+					RECTANGLE_16 tiny = { 0, 0, 1, 1 };
+					s->direct_zero_hb_tick = now_hb;
+					if (upd && upd->SuppressOutput)
+					{
+						(void)upd->SuppressOutput(instance->context, 1, &tiny);
+						(void)upd->SuppressOutput(instance->context, 0, NULL);
+					}
 				}
 			}
 
@@ -3882,6 +3942,7 @@ teardown:
 	InterlockedExchange(&s->direct_suppressed, 0);
 	InterlockedExchange(&s->session_decode_paused, 0);
 	s->direct_clip_allow_full = 1;
+	s->direct_zero_hb_tick = 0;
 	s->gfx_has_held_ack = 0;
 	s->gfx_held_ack_count = 0;
 	s->gfx_held_q_head = 0;
@@ -4050,6 +4111,7 @@ static int ycn_connect_impl(const ycn_rdp_params* params, const ycn_rdp_callback
 	InterlockedExchange(&s->direct_suppressed, 0);
 	InterlockedExchange(&s->session_decode_paused, 0);
 	s->direct_clip_allow_full = 1;
+	s->direct_zero_hb_tick = 0;
 	s->gfx_has_held_ack = 0;
 	s->gfx_held_ack_count = 0;
 	s->gfx_held_q_head = 0;
