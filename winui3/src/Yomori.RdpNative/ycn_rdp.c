@@ -778,6 +778,11 @@ static void ycn_capture_dirty_batch(const rdpGdi* gdi, YcnDirtyDiagBatch* batch,
 	ycn_dirty_snapshot_finish(snapshot);
 }
 
+static int ycn_direct_suppress_mode(void);
+static BOOL ycn_direct_h264(void);
+static BOOL ycn_direct_skip_decode(YcnSession* s);
+static int ycn_direct_want_allow_full_locked(YcnSession* s);
+
 static BOOL ycn_end_paint(rdpContext* context)
 {
 	YcnSession* s = NULL;
@@ -799,6 +804,11 @@ static BOOL ycn_end_paint(rdpContext* context)
 		}
 	}
 	LeaveCriticalSection(&g_lock);
+
+	/* clip_late / H264 实验模式：direct_gpu 静默期间彻底跳过 EndPaint 与脏区 memcpy */
+	if (s && s->use_gfx == 2 && ycn_direct_skip_decode(s) &&
+	    (ycn_direct_suppress_mode() == 3 || ycn_direct_h264()))
+		return TRUE;
 
 	if (s)
 		force_full = InterlockedCompareExchange(&s->dirty_force_full, 0, 0) ? 1u : 0u;
@@ -1184,6 +1194,12 @@ static UINT ycn_gfx_caps_confirm(RdpgfxClientContext* ctx,
 			s->gfx_caps_version = caps->version;
 			s->gfx_caps_length = caps->length;
 			s->gfx_caps_flags = caps->flags;
+			if (s->use_gfx == 2 && ycn_direct_suppress_mode() == 3 &&
+			    !ycn_direct_want_allow_full_locked(s))
+			{
+				s->pending_suppress = 0;
+				s->direct_clip_allow_full = 0;
+			}
 		}
 		LeaveCriticalSection(&g_lock);
 	}
@@ -1398,10 +1414,12 @@ static UINT ycn_gfx_close(RdpgfxClientContext* ctx)
 static volatile LONG g_global_decode_paused = 0;
 
 /* 实验开关（仅 direct_gpu use_gfx == 2）：
- *   YOMORI_DIRECT_SUPPRESS_MODE = "zero"    → 发送 SuppressOutput(0, NULL) 彻底停推图形帧
- *   YOMORI_DIRECT_SUPPRESS_MODE = "zero_hb" → SuppressOutput(0) + 每 20s 极短脉冲保活
- *   其他 / 未设                              → 现有 1×1 裁剪区 SuppressOutput(1, {0,0,1,1})
- *   YOMORI_DIRECT_NO_GFX = "1"              → 关闭 RDPEGFX 管线，仅靠轻量传统 GDI 兜底首连 */
+ *   YOMORI_DIRECT_SUPPRESS_MODE = "zero"      → 发送 SuppressOutput(0, NULL) 彻底停推图形帧
+ *   YOMORI_DIRECT_SUPPRESS_MODE = "zero_hb"   → SuppressOutput(0) + 每 20s 极短脉冲保活
+ *   YOMORI_DIRECT_SUPPRESS_MODE = "clip_late" → 在 CapsConfirm/ResetGraphics 及 1.5s 后重申 1×1 裁剪、禁止 1.5s 全屏 RefreshRect 冲掉裁剪、并跳过 EndPaint
+ *   其他 / 未设                                → 现有 1×1 裁剪区 SuppressOutput(1, {0,0,1,1})
+ *   YOMORI_DIRECT_NO_GFX = "1"                → 关闭 RDPEGFX 管线
+ *   YOMORI_DIRECT_H264 = "1"                  → 在 direct_gpu 下声明 AVC420(GfxH264=1, ThinClient=1)，让服务端编码卸载到 GPU VCE/NVENC，客户端跳过解码 */
 static int ycn_direct_suppress_mode(void)
 {
 	char buf[32] = { 0 };
@@ -1412,6 +1430,8 @@ static int ycn_direct_suppress_mode(void)
 		return 1;
 	if (_stricmp(buf, "zero_hb") == 0)
 		return 2;
+	if (_stricmp(buf, "clip_late") == 0)
+		return 3;
 	return 0;
 }
 
@@ -1420,6 +1440,25 @@ static BOOL ycn_direct_no_gfx(void)
 	char buf[16] = { 0 };
 	DWORD n = GetEnvironmentVariableA("YOMORI_DIRECT_NO_GFX", buf, sizeof(buf));
 	return (n > 0 && n < sizeof(buf) && buf[0] != '0') ? TRUE : FALSE;
+}
+
+static BOOL ycn_direct_h264(void)
+{
+	char buf[16] = { 0 };
+	DWORD n = GetEnvironmentVariableA("YOMORI_DIRECT_H264", buf, sizeof(buf));
+	return (n > 0 && n < sizeof(buf) && buf[0] != '0') ? TRUE : FALSE;
+}
+
+static void ycn_apply_direct_h264_override(YcnSession* s, YcnGfxConfig* cfg)
+{
+	if (s && s->use_gfx == 2 && cfg && cfg->gfx_enabled && ycn_direct_h264())
+	{
+		cfg->avc_enabled = TRUE;
+		cfg->thin_client = TRUE;
+		cfg->h264 = TRUE;
+		cfg->avc444 = FALSE;
+		cfg->avc444v2 = FALSE;
+	}
 }
 
 /* direct_gpu（use_gfx == 2）的统一裁剪与零解码判定：
@@ -1658,6 +1697,12 @@ static UINT ycn_gfx_reset_graphics(RdpgfxClientContext* ctx, const RDPGFX_RESET_
 		EnterCriticalSection(&g_lock);
 		orig = s->orig_gfx_reset;
 		ycn_dirty_force_full_locked(s);
+		if (s->use_gfx == 2 && ycn_direct_suppress_mode() == 3 &&
+		    !ycn_direct_want_allow_full_locked(s))
+		{
+			s->pending_suppress = 0;
+			s->direct_clip_allow_full = 0;
+		}
 		LeaveCriticalSection(&g_lock);
 	}
 	if (s && s->avc444_gpu)
@@ -3212,6 +3257,7 @@ static BOOL ycn_load_channels(freerdp* instance)
 	 * gfx_enabled=false 是要能当 A/B 对照真实关闭 GFX 的。 */
 	ycn_calc_gfx_config(useGfx, decodePolicy,
 	                    decodePolicy == YCN_DECODE_POLICY_LEGACY ? 1u : 0u, &gfxCfg);
+	ycn_apply_direct_h264_override(s, &gfxCfg);
 	ycn_apply_gfx_config(settings, &gfxCfg);
 	if (s)
 	{
@@ -3304,6 +3350,7 @@ static BOOL ycn_pre_connect(freerdp* instance)
 	 * AVC420 + ThinClient。GFX 关闭时只关 GFX/AVC，动态通道/音频保持不变。 */
 	ycn_calc_gfx_config(use_gfx ? 1u : 0u, decode_policy,
 	                    decode_policy == YCN_DECODE_POLICY_LEGACY ? 1u : 0u, &gfxCfg);
+	ycn_apply_direct_h264_override(s, &gfxCfg);
 	ycn_apply_gfx_config(settings, &gfxCfg);
 	if (s)
 	{
@@ -3684,7 +3731,7 @@ static DWORD WINAPI event_loop(LPVOID arg)
 					{
 						int sup_mode = ycn_direct_suppress_mode();
 						BOOL sent;
-						if (!suppress_allow && sup_mode != 0)
+						if (!suppress_allow && (sup_mode == 1 || sup_mode == 2))
 						{
 							sent = update->SuppressOutput(
 								instance->context,
@@ -3815,15 +3862,26 @@ static DWORD WINAPI event_loop(LPVOID arg)
 			    GetTickCount64() - s->connected_at >= 1500)
 			{
 				s->refresh_requested = 1;
-				InterlockedExchange(&s->dirty_force_full, 1);
-				rdpSettings* settings = instance->context->settings;
-				UINT16 desktop_w = (UINT16)freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth);
-				UINT16 desktop_h = (UINT16)freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight);
-				RECTANGLE_16 full = { 0, 0, desktop_w, desktop_h };
-				BOOL sent = instance->context->update->RefreshRect(instance->context, 1, &full);
-				WLog_INFO(TAG, "refresh rect: requested full %ux%u sent=%d", desktop_w, desktop_h, sent);
-				/* 借 last_error 通道把发送结果带回 C# 日志（GUI 进程 WLog 不可见，M5 调试用） */
-				set_session_error(s, "refresh-rect %ux%u sent=%d", desktop_w, desktop_h, (int)sent);
+				if (s->use_gfx == 2 && ycn_direct_suppress_mode() == 3 &&
+				    ycn_direct_skip_decode(s))
+				{
+					rdpUpdate* upd = instance->context->update;
+					RECTANGLE_16 tiny = { 0, 0, 1, 1 };
+					if (upd && upd->SuppressOutput)
+						(void)upd->SuppressOutput(instance->context, 1, &tiny);
+				}
+				else
+				{
+					InterlockedExchange(&s->dirty_force_full, 1);
+					rdpSettings* settings = instance->context->settings;
+					UINT16 desktop_w = (UINT16)freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth);
+					UINT16 desktop_h = (UINT16)freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight);
+					RECTANGLE_16 full = { 0, 0, desktop_w, desktop_h };
+					BOOL sent = instance->context->update->RefreshRect(instance->context, 1, &full);
+					WLog_INFO(TAG, "refresh rect: requested full %ux%u sent=%d", desktop_w, desktop_h, sent);
+					/* 借 last_error 通道把发送结果带回 C# 日志（GUI 进程 WLog 不可见，M5 调试用） */
+					set_session_error(s, "refresh-rect %ux%u sent=%d", desktop_w, desktop_h, (int)sent);
+				}
 			}
 
 			/* 停止信号：stop_event 已在句柄数组里，被触发时上面 WaitFor 返回后
@@ -4072,6 +4130,7 @@ static int ycn_connect_impl(const ycn_rdp_params* params, const ycn_rdp_callback
 	InterlockedExchange(&s->muted, 0); /* 新会话默认不静音（C# 侧若记住状态会在连上后立刻设一次） */
 	ycn_calc_gfx_config(params->use_gfx ? 1u : 0u, effective_decode_policy,
 	                    effective_decode_policy == YCN_DECODE_POLICY_LEGACY ? 1u : 0u, &gfxCfg);
+	ycn_apply_direct_h264_override(s, &gfxCfg);
 	s->gfx_cfg_support_pipeline = gfxCfg.support_graphics_pipeline ? 1u : 0u;
 	s->gfx_cfg_thin_client = gfxCfg.thin_client ? 1u : 0u;
 	s->gfx_cfg_h264 = gfxCfg.h264 ? 1u : 0u;
