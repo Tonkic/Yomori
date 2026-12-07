@@ -1442,22 +1442,49 @@ static BOOL ycn_direct_no_gfx(void)
 	return (n > 0 && n < sizeof(buf) && buf[0] != '0') ? TRUE : FALSE;
 }
 
-static BOOL ycn_direct_h264(void)
+static int ycn_direct_h264_mode(void)
 {
 	char buf[16] = { 0 };
 	DWORD n = GetEnvironmentVariableA("YOMORI_DIRECT_H264", buf, sizeof(buf));
-	return (n > 0 && n < sizeof(buf) && buf[0] != '0') ? TRUE : FALSE;
+	if (n == 0 || n >= sizeof(buf) || buf[0] == '0')
+		return 0;
+	if (buf[0] == '2' || _stricmp(buf, "avc107") == 0)
+		return 2; /* CAPVERSION_107 + AVC444/AVC420 (thin_client=0) */
+	if (buf[0] == '3' || _stricmp(buf, "avc420_107") == 0)
+		return 3; /* CAPVERSION_107 + AVC420 only (thin_client=0, avc444=0) */
+	return 1; /* legacy thin_client=1 + h264=1 */
+}
+
+static BOOL ycn_direct_h264(void)
+{
+	return ycn_direct_h264_mode() != 0 ? TRUE : FALSE;
 }
 
 static void ycn_apply_direct_h264_override(YcnSession* s, YcnGfxConfig* cfg)
 {
-	if (s && s->use_gfx == 2 && cfg && cfg->gfx_enabled && ycn_direct_h264())
+	int m = ycn_direct_h264_mode();
+	if (s && s->use_gfx == 2 && cfg && cfg->gfx_enabled && m != 0)
 	{
 		cfg->avc_enabled = TRUE;
-		cfg->thin_client = TRUE;
 		cfg->h264 = TRUE;
-		cfg->avc444 = FALSE;
-		cfg->avc444v2 = FALSE;
+		if (m == 1)
+		{
+			cfg->thin_client = TRUE;
+			cfg->avc444 = FALSE;
+			cfg->avc444v2 = FALSE;
+		}
+		else if (m == 2)
+		{
+			cfg->thin_client = FALSE;
+			cfg->avc444 = TRUE;
+			cfg->avc444v2 = TRUE;
+		}
+		else /* m == 3: CAPVERSION_107 + AVC420 only */
+		{
+			cfg->thin_client = FALSE;
+			cfg->avc444 = FALSE;
+			cfg->avc444v2 = FALSE;
+		}
 	}
 }
 
@@ -1502,7 +1529,20 @@ static UINT ycn_gfx_surface_command(RdpgfxClientContext* ctx, const RDPGFX_SURFA
 	if (!s || !cmd)
 		return ERROR_INTERNAL_ERROR;
 	if (ycn_direct_skip_decode(s))
+	{
+		EnterCriticalSection(&g_lock);
+		if (cmd->codecId < 16u)
+		{
+			s->gfx_codec_counts[cmd->codecId]++;
+			s->gfx_codec_bytes[cmd->codecId] += cmd->length;
+		}
+		if (cmd->codecId == 11u || cmd->codecId == 14u || cmd->codecId == 15u)
+			s->gfx_avc_surface_count++;
+		else
+			s->gfx_non_avc_surface_count++;
+		LeaveCriticalSection(&g_lock);
 		return CHANNEL_RC_OK;
+	}
 	EnterCriticalSection(&g_lock);
 	orig = s->orig_gfx_surface;
 	policy = s->decode_effective_policy;
