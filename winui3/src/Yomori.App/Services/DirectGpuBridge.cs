@@ -93,6 +93,9 @@ public sealed class DirectGpuBridge : IDisposable
     public uint Width => _width;
     public uint Height => _height;
     public long PreferredAdapterLuid => Volatile.Read(ref _agentAdapterLuid);
+    internal static bool NoRdpFallback =>
+        string.Equals(Environment.GetEnvironmentVariable("YOMORI_DIRECT_NO_RDP_FALLBACK"), "1", StringComparison.Ordinal);
+
     public bool IsGpuActive => _ctrl is { ProducerOnline: true, IsGpuSharedActive: true } && !_fatal;
     public bool IsFatal => Volatile.Read(ref _fatal);
 
@@ -241,7 +244,7 @@ public sealed class DirectGpuBridge : IDisposable
         string? sid;
         lock (_gate)
         {
-            if (!_agentStarted && rdpFrameSeq < 1)
+            if (!_agentStarted && !NoRdpFallback && rdpFrameSeq < 1)
             {
                 return;
             }
@@ -510,7 +513,8 @@ public sealed class DirectGpuBridge : IDisposable
                     Volatile.Write(ref _suppressed, true);
                     renderer.ReleaseDirtyFrameTexture();
                     renderer.ReleaseStaging();
-                    _log?.Invoke($"[direct-gpu] 纯显存直传预热校验通过（seq={pubSeq}，非黑采样={nonBlack}/16，WGC 自愈重建={_wgcResetCount} 次），已无感接管画面并启用零拥塞零解码静默。");
+                    var modeTag = NoRdpFallback ? "纯显存直传（已禁用 RDP 画面回退）" : "纯显存直传";
+                    _log?.Invoke($"[direct-gpu] {modeTag}预热校验通过（seq={pubSeq}，非黑采样={nonBlack}/16，WGC 自愈重建={_wgcResetCount} 次），已无感接管画面并启用零拥塞零解码静默。");
                 }
             }
             return presented ? DirectTickOutcome.NewFrame : DirectTickOutcome.UseRdp;

@@ -1014,12 +1014,20 @@ namespace Yomori.Views
                     }
                     else if (gpuOutcome == DirectTickOutcome.NewFrame && gpuPresented)
                     {
-                        LogRenderPathOnce("跨会话共享显存直传（WGC → DXGI Shared Texture → SwapChainPanel）");
+                        LogRenderPathOnce(DirectGpuBridge.NoRdpFallback
+                            ? "跨会话共享显存直传（已严格禁用 RDP 画面回退｜WGC → DXGI Shared Texture → SwapChainPanel）"
+                            : "跨会话共享显存直传（WGC → DXGI Shared Texture → SwapChainPanel）");
                         _pendingFirstFrame = false;
                         FramesRendered++;
                         ClearEndingOverlay();
                         return;
                     }
+                }
+
+                if (DirectGpuBridge.NoRdpFallback)
+                {
+                    // 实验开关：严格禁用 RDP 画面回退，绝不落回下方任何 RDP 帧渲染路径
+                    return;
                 }
             }
 

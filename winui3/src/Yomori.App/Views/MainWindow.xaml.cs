@@ -244,6 +244,17 @@ public sealed partial class MainWindow : Window
                 Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
                 () => NavigateTo(ChannelMgmtTag));
         }
+        else
+        {
+            var autoOpenChannel = Environment.GetEnvironmentVariable("YOMORI_AUTO_OPEN_CHANNEL");
+            if (!string.IsNullOrWhiteSpace(autoOpenChannel))
+            {
+                var targetTag = ChannelTagPrefix + autoOpenChannel.Trim();
+                DispatcherQueue.TryEnqueue(
+                    Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
+                    () => NavigateTo(targetTag, animate: false));
+            }
+        }
     }
 
     // ---------------- Collapse 跨窗单壁纸低内存引擎 + 透明顶栏交互区 ----------------

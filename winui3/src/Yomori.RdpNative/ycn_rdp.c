@@ -780,6 +780,7 @@ static void ycn_capture_dirty_batch(const rdpGdi* gdi, YcnDirtyDiagBatch* batch,
 
 static int ycn_direct_suppress_mode(void);
 static BOOL ycn_direct_h264(void);
+static BOOL ycn_direct_no_rdp_fallback(void);
 static BOOL ycn_direct_skip_decode(YcnSession* s);
 static int ycn_direct_want_allow_full_locked(YcnSession* s);
 
@@ -805,9 +806,9 @@ static BOOL ycn_end_paint(rdpContext* context)
 	}
 	LeaveCriticalSection(&g_lock);
 
-	/* clip_late / H264 实验模式：direct_gpu 静默期间彻底跳过 EndPaint 与脏区 memcpy */
+	/* clip_late / H264 / NO_RDP_FALLBACK 实验模式：direct_gpu 静默期间彻底跳过 EndPaint 与脏区 memcpy */
 	if (s && s->use_gfx == 2 && ycn_direct_skip_decode(s) &&
-	    (ycn_direct_suppress_mode() == 3 || ycn_direct_h264()))
+	    (ycn_direct_suppress_mode() == 3 || ycn_direct_h264() || ycn_direct_no_rdp_fallback()))
 		return TRUE;
 
 	if (s)
@@ -1455,6 +1456,13 @@ static int ycn_direct_h264_mode(void)
 	return 1; /* legacy thin_client=1 + h264=1 */
 }
 
+static BOOL ycn_direct_no_rdp_fallback(void)
+{
+	char buf[16] = { 0 };
+	DWORD n = GetEnvironmentVariableA("YOMORI_DIRECT_NO_RDP_FALLBACK", buf, sizeof(buf));
+	return (n > 0 && n < sizeof(buf) && buf[0] != '0') ? TRUE : FALSE;
+}
+
 static BOOL ycn_direct_h264(void)
 {
 	return ycn_direct_h264_mode() != 0 ? TRUE : FALSE;
@@ -1506,6 +1514,8 @@ static BOOL ycn_direct_skip_decode(YcnSession* s)
 {
 	if (!s)
 		return FALSE;
+	if (s->use_gfx == 2 && ycn_direct_no_rdp_fallback())
+		return TRUE;
 	if (InterlockedCompareExchange(&s->direct_suppressed, 0, 0) != 0)
 		return TRUE;
 	if (s->use_gfx == 2 &&
