@@ -33,13 +33,12 @@ public sealed class AgentSessionServer : IDisposable
     private readonly Channel<LogFrame> _logs = Channel.CreateUnbounded<LogFrame>();
     private readonly Channel<StatsFrame> _stats = Channel.CreateUnbounded<StatsFrame>();
     private readonly Channel<ShotFrame> _shots = Channel.CreateUnbounded<ShotFrame>();
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<McpReplyFrame>> _pendingMcp = new(StringComparer.Ordinal);
     private readonly object _gate = new();
 
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
     private Task? _acceptTask;
-    private AgentSession? _session;
+    private volatile AgentSession? _session;
     private int _authFailures;
     private DateTime _cooldownUntil = DateTime.MinValue;
 
@@ -54,6 +53,7 @@ public sealed class AgentSessionServer : IDisposable
     public ChannelReader<StatusFrame> Statuses => _statuses.Reader;
     public ChannelReader<LogFrame> Logs => _logs.Reader;
     public ChannelReader<StatsFrame> Stats => _stats.Reader;
+    internal int ListeningPort => (_listener?.LocalEndpoint as IPEndPoint)?.Port ?? 0;
     public ChannelReader<ShotFrame> Shots => _shots.Reader;
 
     /// <summary>会话是否建立且 20 秒内有消息。</summary>
@@ -114,6 +114,7 @@ public sealed class AgentSessionServer : IDisposable
 
     private async Task HandleClientAsync(TcpClient tcp, CancellationToken token)
     {
+        AgentSession? attached = null;
         try
         {
             var key = AgentKeyStore.ReadKey(_keyPath);
@@ -182,15 +183,18 @@ public sealed class AgentSessionServer : IDisposable
 
             _authFailures = 0;
             var session = new AgentSession(tcp, stream, writer, helloFrame);
-            var old = _session;
-            _session = session;
-            old?.Close("被新连接替换");
-
             writer.Write(new HelloOkFrame
             {
                 ServerVersion = "3.0.0",
                 HeartbeatSeconds = 10,
             });
+            AgentSession? old;
+            lock (_gate)
+            {
+                old = _session;
+                _session = attached = session;
+            }
+            old?.Close("被新连接替换");
 
             _log($"代理已连接：{_slug} · {helloFrame.AgentVersion} · {helloFrame.Impl} · {helloFrame.Integrity}。");
 
@@ -207,13 +211,7 @@ public sealed class AgentSessionServer : IDisposable
             {
                 if (_session?.Tcp == tcp) _session = null;
             }
-            foreach (var kv in _pendingMcp)
-            {
-                if (_pendingMcp.TryRemove(kv.Key, out var tcs))
-                {
-                    tcs.TrySetResult(new McpReplyFrame { Id = kv.Key, Ok = false, Error = "会话代理连接已断开" });
-                }
-            }
+            attached?.FailPendingMcp();
             tcp.Dispose();
         }
     }
@@ -243,7 +241,7 @@ public sealed class AgentSessionServer : IDisposable
                     await _shots.Writer.WriteAsync(shot, token).ConfigureAwait(false);
                     break;
                 case McpReplyFrame mcpReply:
-                    if (_pendingMcp.TryRemove(mcpReply.Id, out var waiter))
+                    if (session.PendingMcp.TryRemove(mcpReply.Id, out var waiter))
                     {
                         waiter.TrySetResult(mcpReply);
                     }
@@ -377,23 +375,58 @@ public sealed class AgentSessionServer : IDisposable
         catch (ObjectDisposedException) { }
     }
 
-    public bool SupportsMcpDesktop =>
-        _session is { IsFresh: true } s
-        && string.Equals(s.Implementation, "rust", StringComparison.OrdinalIgnoreCase)
-        && Version.TryParse(s.Version, out var ver) && ver >= new Version(3, 1, 0);
+    private const string WindowCaptureCapability = "window_capture_v1";
+    public bool SupportsMcpDesktop => _session is { IsFresh: true, SupportsMcpDesktop: true };
 
-    public async Task<McpReplyFrame> CallMcpAsync(McpCallFrame call, TimeSpan timeout, CancellationToken cancellation)
+    public Task<McpReplyFrame> CallMcpAsync(McpCallFrame call, TimeSpan timeout, CancellationToken cancellation) =>
+        _session is { IsFresh: true } session
+            ? CallMcpAsync(session, call, timeout, cancellation)
+            : Task.FromResult(new McpReplyFrame { Id = call.Id, Ok = false, Error = $"{_slug} 会话代理未连接" });
+
+    internal async Task<(McpReplyFrame Reply, string? Generation)> CaptureWindowAsync(string processExe, CancellationToken cancellation)
     {
         if (_session is not { IsFresh: true } session)
-            return new McpReplyFrame { Id = call.Id, Ok = false, Error = $"{_slug} 会话代理未连接" };
-        if (!SupportsMcpDesktop)
-            return new McpReplyFrame { Id = call.Id, Ok = false, Error = $"{_slug} 会话代理需为默认 Rust 3.1.0+（当前 {session.Implementation} {session.Version}），请在设置页重新部署代理" };
-
-        if (string.IsNullOrEmpty(call.Id)) call.Id = Guid.NewGuid().ToString("N")[..12];
-        var tcs = new TaskCompletionSource<McpReplyFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pendingMcp[call.Id] = tcs;
+            return (new McpReplyFrame { Error = $"{_slug} 会话代理未连接" }, null);
+        if (!session.SupportsMcpDesktop)
+            return (new McpReplyFrame { Error = "当前代理不支持窗口取帧，请部署新版 Rust 代理" }, null);
+        if (!await session.WindowCaptureGate.WaitAsync(0, cancellation).ConfigureAwait(false))
+            return (new McpReplyFrame { Error = "此通道正在采集窗口，请等待当前请求结束" }, null);
         try
         {
+            if (!session.WindowCaptureNegotiated)
+            {
+                var capability = await CallMcpAsync(session, new McpCallFrame { Op = "window_capabilities" }, TimeSpan.FromSeconds(5), cancellation).ConfigureAwait(false);
+                if (!IsCurrent(session)) return (Replaced(), null);
+                if (!capability.Ok || capability.Data != WindowCaptureCapability)
+                    return (new McpReplyFrame { Error = $"未协商到窗口取帧能力（{capability.Error}），请检查连接或部署新版 Rust 代理" }, null);
+                session.WindowCaptureNegotiated = true;
+            }
+            var reply = await CallMcpAsync(session, new McpCallFrame { Op = "observe_window", ProcessExe = processExe }, TimeSpan.FromSeconds(5), cancellation).ConfigureAwait(false);
+            return IsCurrent(session) ? (reply, session.Generation) : (Replaced(), null);
+        }
+        finally { session.WindowCaptureGate.Release(); }
+
+        static McpReplyFrame Replaced() => new() { Error = "窗口取帧期间代理连接已更换或已断开" };
+    }
+
+    internal bool IsCurrentGeneration(string? generation) =>
+        generation is not null && _session is { IsFresh: true } session && session.Generation == generation;
+
+    private bool IsCurrent(AgentSession session) => ReferenceEquals(_session, session) && session.IsFresh;
+
+    private async Task<McpReplyFrame> CallMcpAsync(AgentSession session, McpCallFrame call, TimeSpan timeout, CancellationToken cancellation)
+    {
+        if (!IsCurrent(session))
+            return new McpReplyFrame { Id = call.Id, Error = $"{_slug} 会话代理连接已更换或已断开" };
+        if (!session.SupportsMcpDesktop)
+            return new McpReplyFrame { Id = call.Id, Ok = false, Error = $"{_slug} 会话代理需为默认 Rust 3.1.0+（当前 {session.Implementation} {session.Version}），请在设置页重新部署代理" };
+        if (string.IsNullOrEmpty(call.Id)) call.Id = Guid.NewGuid().ToString("N")[..12];
+        var tcs = new TaskCompletionSource<McpReplyFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!session.PendingMcp.TryAdd(call.Id, tcs))
+            return new McpReplyFrame { Id = call.Id, Error = "重复的代理请求 ID" };
+        try
+        {
+            if (!IsCurrent(session)) return new McpReplyFrame { Id = call.Id, Error = "会话代理连接已更换或已断开" };
             session.Send(call);
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             cts.CancelAfter(timeout);
@@ -404,7 +437,7 @@ public sealed class AgentSessionServer : IDisposable
             return new McpReplyFrame { Id = call.Id, Ok = false, Error = $"代理调用超时：{call.Op}" };
         }
         catch (Exception ex) { return new McpReplyFrame { Id = call.Id, Ok = false, Error = ex.Message }; }
-        finally { _pendingMcp.TryRemove(call.Id, out _); }
+        finally { session.PendingMcp.TryRemove(call.Id, out _); }
     }
 
     public void Dispose()
@@ -436,6 +469,19 @@ public sealed class AgentSessionServer : IDisposable
         }
 
         public TcpClient Tcp { get; }
+        public string Generation { get; } = Guid.NewGuid().ToString("N");
+        public SemaphoreSlim WindowCaptureGate { get; } = new(1, 1);
+        public bool SupportsMcpDesktop => string.Equals(Implementation, "rust", StringComparison.OrdinalIgnoreCase)
+            && System.Version.TryParse(Version, out var version) && version >= new System.Version(3, 1, 0);
+        public bool WindowCaptureNegotiated { get; set; }
+        public ConcurrentDictionary<string, TaskCompletionSource<McpReplyFrame>> PendingMcp { get; } = new(StringComparer.Ordinal);
+
+        public void FailPendingMcp()
+        {
+            foreach (var pair in PendingMcp)
+                if (PendingMcp.TryRemove(pair.Key, out var waiter))
+                    waiter.TrySetResult(new McpReplyFrame { Id = pair.Key, Error = "会话代理连接已断开" });
+        }
         public AgentFrameReader Reader { get; }
         public string Version { get; }
         public string Implementation { get; }

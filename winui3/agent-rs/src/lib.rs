@@ -1,4 +1,5 @@
 // 供集成测试（黄金样本逐字节比对）与二进制共用的模块入口。
+mod window_capture;
 pub mod desktop;
 pub mod gpu_direct_capture;
 pub mod integrity;

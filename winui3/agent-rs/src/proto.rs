@@ -291,6 +291,8 @@ pub enum Frame {
         key: String,
         #[serde(default)]
         text: String,
+        #[serde(rename = "processExe", default, skip_serializing_if = "Option::is_none")]
+        process_exe: Option<String>,
     },
     McpReply {
         #[serde(default)]
@@ -313,6 +315,8 @@ pub enum Frame {
         captured_at_ms: i64,
         #[serde(default)]
         data: String,
+        #[serde(rename = "windowBinding", default, skip_serializing_if = "Option::is_none")]
+        window_binding: Option<String>,
     },
 }
 
@@ -380,4 +384,22 @@ pub fn read_frame<R: Read>(reader: &mut BufReader<R>) -> Result<Option<Frame>, S
     }
     let line = line.trim_end_matches('\n').trim_end_matches('\r');
     parse_line(line).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_mcp_wire_contract() {
+        let reply = r#"{"type":"mcp_reply","id":"c1","ok":true,"error":"","width":0,"height":0,"sourceWidth":0,"sourceHeight":0,"frameSeq":0,"capturedAtMs":10,"data":"window_capture_v1"}"#;
+        assert_eq!(parse_line(reply).unwrap().to_line().unwrap(), reply);
+        let call = r#"{"type":"mcp_call","id":"c2","op":"observe_window","processExe":"game.exe"}"#;
+        let frame = parse_line(call).unwrap();
+        assert!(matches!(frame, Frame::McpCall { process_exe: Some(ref exe), .. } if exe == "game.exe"));
+        let value: Value = serde_json::from_str(&frame.to_line().unwrap()).unwrap();
+        assert_eq!(value["processExe"].as_str(), Some("game.exe"));
+        let window = r#"{"type":"mcp_reply","id":"c2","ok":true,"error":"","width":10,"height":10,"sourceWidth":10,"sourceHeight":10,"frameSeq":1,"capturedAtMs":10,"data":"png","windowBinding":"binding"}"#;
+        assert_eq!(parse_line(window).unwrap().to_line().unwrap(), window);
+    }
 }

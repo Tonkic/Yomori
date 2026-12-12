@@ -5805,6 +5805,8 @@ public sealed partial class MainViewModel : ObservableObject
     /// <summary>获取通道对应的会话代理 TCP 服务端（供本机回环 MCP 转发桌面截图与输入）。</summary>
     public AgentSessionServer? GetAgentServer(RdpChannel channel) => _agentSessions.GetOrCreate(channel)?.Server;
 
+    internal AgentSessionServer? FindExistingAgentServer(RdpChannel channel) => _agentSessions.FindExisting(channel)?.Server;
+
     /// <summary>供本机 MCP 无弹窗发起指定通道连接（不弹阻塞对话框，兼容全部四种远程连接方式）。</summary>
     public async Task<(bool Started, string Error)> ConnectChannelFromMcpAsync(string channelId)
     {

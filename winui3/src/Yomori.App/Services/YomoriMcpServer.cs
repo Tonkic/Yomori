@@ -40,6 +40,10 @@ public sealed class YomoriMcpServer : IDisposable
             "截取目标通道整帧或 xywh 局部 PNG（支持通道名/用户名/ID，单通道在线时可省略 channel）。默认返回 1:1 原始像素。",
             """{"type":"object","properties":{"channel":{"type":"string","description":"通道名、用户名或 ID；单通道在线时可省略"},"xywh":{"type":"array","items":{"type":"integer"},"minItems":4,"maxItems":4,"description":"可选原图裁剪区域 [x, y, width, height]"},"max_width":{"type":"integer","minimum":64,"maximum":3840,"description":"可选最大输出宽度（2K/4K 省流量预览用；省略时保持 1:1 原生分辨率）"}},"additionalProperties":false}""",
             readOnly: true, destructive: false, idempotent: true),
+        Tool("yomori_window_screenshot", "截取已核验的前台窗口客户区",
+            "按确切通道 ID 和可执行文件名选择唯一前台窗口，返回原生客户区 PNG 与窗口绑定。需新版 Rust 会话代理；失败不返回桌面截图。",
+            """{"type":"object","properties":{"channel_id":{"type":"string","minLength":1,"description":"yomori_status 返回的通道 id，不接受名称或用户名"},"process_exe":{"type":"string","minLength":5,"maxLength":255,"description":"带 .exe 的准确文件名，不接受路径、PID 或 HWND"}},"required":["channel_id","process_exe"],"additionalProperties":false}""",
+            readOnly: true, destructive: false, idempotent: true),
         Tool("yomori_connect", "连接或断开远程通道",
             "发起或断开指定通道的远程桌面会话，连接后自动等待会话代理就绪。",
             """{"type":"object","properties":{"channel":{"type":"string","description":"通道名、用户名或 ID；单通道配置时可省略"},"disconnect":{"type":"boolean","description":"为 true 时断开通道，默认 false 连接通道"}},"additionalProperties":false}""",
@@ -279,7 +283,7 @@ public sealed class YomoriMcpServer : IDisposable
         var args = p.TryGetProperty("arguments", out var a) && a.ValueKind == JsonValueKind.Object
             ? JsonSerializer.Deserialize<ToolArgs>(a.GetRawText(), JsonRead) ?? new ToolArgs() : new ToolArgs();
 
-        var isReadOnly = tool is "yomori_status" or "yomori_screenshot" or "yomori_observe"
+        var isReadOnly = tool is "yomori_status" or "yomori_screenshot" or "yomori_observe" or "yomori_window_screenshot"
             || (tool == "yomori_tasks" && (string.IsNullOrWhiteSpace(args.Action) || string.Equals(args.Action.Trim(), "list", StringComparison.OrdinalIgnoreCase)));
         if (!isReadOnly)
         {
@@ -291,6 +295,7 @@ public sealed class YomoriMcpServer : IDisposable
         {
             "yomori_status" => await StatusAsync(args).ConfigureAwait(false),
             "yomori_screenshot" or "yomori_observe" => await ScreenshotAsync(args).ConfigureAwait(false),
+            "yomori_window_screenshot" => await WindowScreenshotAsync(a).ConfigureAwait(false),
             "yomori_connect" => await ConnectAsync(args).ConfigureAwait(false),
             "yomori_input" => await InputAsync(args).ConfigureAwait(false),
             "yomori_tasks" => await TasksAsync(args).ConfigureAwait(false),
@@ -358,6 +363,43 @@ public sealed class YomoriMcpServer : IDisposable
         };
         return new { content = new object[] { new { type = "image", data = reply.Data, mimeType = "image/png" }, new { type = "text", text = JsonSerializer.Serialize(meta, JsonWrite) } }, structuredContent = meta };
     }
+
+    private async Task<object> WindowScreenshotAsync(JsonElement args)
+    {
+        if (args.ValueKind != JsonValueKind.Object || args.EnumerateObject().Count() != 2
+            || !args.TryGetProperty("channel_id", out var channel) || channel.ValueKind != JsonValueKind.String
+            || !args.TryGetProperty("process_exe", out var process) || process.ValueKind != JsonValueKind.String)
+            return Err("窗口取帧仅接受 channel_id 和 process_exe 两个字符串参数");
+        var channelId = channel.GetString()!.Trim();
+        var processExe = process.GetString()!;
+        if (channelId.Length == 0 || processExe.Length is < 5 or > 255 || processExe != processExe.Trim()
+            || !processExe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+            || processExe.IndexOfAny(System.IO.Path.GetInvalidFileNameChars()) >= 0)
+            return Err("需提供确切通道 ID 与带 .exe 的进程文件名，不接受文件路径");
+
+        var (ch, server) = await ResolveExactChannelAsync(channelId).ConfigureAwait(false);
+        if (ch is null || server is null) return Err("找不到此通道 ID 或会话代理未连接");
+        var (reply, generation) = await server.CaptureWindowAsync(processExe, CancellationToken.None).ConfigureAwait(false);
+        if (!reply.Ok) return Err(reply.Error);
+        var (current, currentServer) = await ResolveExactChannelAsync(channelId).ConfigureAwait(false);
+        if (current is null || !ReferenceEquals(currentServer, server) || !server.IsCurrentGeneration(generation))
+            return Err("窗口取帧期间通道的代理连接已更换或已断开");
+        if (string.IsNullOrEmpty(reply.WindowBinding) || string.IsNullOrEmpty(reply.Data)
+            || reply.Width <= 0 || reply.Height <= 0 || (reply.Width, reply.Height) != (reply.SourceWidth, reply.SourceHeight)
+            || reply.FrameSeq <= 0 || reply.CapturedAtMs <= 0)
+            return Err("未返回有效的窗口绑定帧");
+        var meta = new
+        {
+            channelId = current.Id, channelName = current.DisplayName, sessionGeneration = generation, windowBinding = reply.WindowBinding,
+            width = reply.Width, height = reply.Height, frameSeq = reply.FrameSeq, capturedAtMs = reply.CapturedAtMs,
+        };
+        return new { content = new object[] { new { type = "image", data = reply.Data, mimeType = "image/png" }, new { type = "text", text = JsonSerializer.Serialize(meta, JsonWrite) } }, structuredContent = meta };
+    }
+
+    private Task<(RdpChannel? Channel, AgentSessionServer? Server)> ResolveExactChannelAsync(string channelId) =>
+        OnUiAsync<(RdpChannel?, AgentSessionServer?)>(() =>
+            _vm.Config.Rdp.Channels.Where(ch => ch is not null && string.Equals(ch.Id, channelId, StringComparison.OrdinalIgnoreCase))
+                .Take(2).ToArray() is [RdpChannel unique] ? (unique, _vm.FindExistingAgentServer(unique)) : (null, null));
 
     private async Task<object> ConnectAsync(ToolArgs args)
     {

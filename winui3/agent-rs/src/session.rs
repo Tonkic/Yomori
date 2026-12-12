@@ -13,6 +13,7 @@ use crate::runner::{Runner, RunnerConfig, StopFlag};
 use crate::secret;
 use crate::stats::StatsRecorder;
 use crate::task;
+use crate::window_capture::WindowFrames;
 use crate::wts;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -196,14 +197,20 @@ fn once(config: &SessionConfig, shared: &Arc<Shared>) -> Result<String, String> 
     }
 
     let mcp_abort = Arc::new(AtomicBool::new(false));
-    let (mcp_tx, mcp_rx): (Sender<CallParams>, Receiver<CallParams>) = mpsc::channel();
+    let (mcp_tx, mcp_rx) = mpsc::channel::<(CallParams, Option<String>)>();
     let mcp_worker = thread::spawn({
         let tx_mcp = tx.clone();
         let abort_mcp = Arc::clone(&mcp_abort);
         move || {
-            while let Ok(call) = mcp_rx.recv() {
+            let mut windows = WindowFrames::default();
+            while let Ok((call, process_exe)) = mcp_rx.recv() {
                 abort_mcp.store(false, Ordering::Relaxed);
-                let reply = desktop::execute(call, &abort_mcp);
+                let reply = match call.op.as_str() {
+                    "window_capabilities" => WindowFrames::capability(call.id),
+                    "observe_window" => windows.observe(call.id, process_exe.as_deref()),
+                    _ if process_exe.is_some() => desktop::fail_reply(&call.id, "窗口选择条件只用于窗口取帧"),
+                    _ => desktop::execute(call, &abort_mcp),
+                };
                 if tx_mcp.send(reply).is_err() {
                     break;
                 }
@@ -322,7 +329,7 @@ fn writer_loop(mut socket: TcpStream, rx: Receiver<Frame>, log: Arc<AgentLog>) {
 fn read_loop<R: std::io::Read>(
     reader: &mut LineReader<R>,
     tx: &Sender<Frame>,
-    mcp_tx: &Sender<CallParams>,
+    mcp_tx: &Sender<(CallParams, Option<String>)>,
     mcp_abort: &Arc<AtomicBool>,
     shared: &Arc<Shared>,
     config: &SessionConfig,
@@ -387,6 +394,7 @@ fn read_loop<R: std::io::Read>(
             Frame::McpCall {
                 id, op, x, y, end_x, end_y, width, height, max_width,
                 delta, scancode, extended, hold_ms, button, key, text,
+                process_exe,
             } => {
                 if matches!(op.trim().to_ascii_lowercase().as_str(), "abort" | "release_all") {
                     mcp_abort.store(true, Ordering::Relaxed);
@@ -402,12 +410,13 @@ fn read_loop<R: std::io::Read>(
                         frame_seq: 0,
                         captured_at_ms: desktop::now_ms(),
                         data: String::new(),
+                        window_binding: None,
                     });
                 } else {
-                    let _ = mcp_tx.send(CallParams {
+                    let _ = mcp_tx.send((CallParams {
                         id, op, x, y, end_x, end_y, width, height, max_width,
                         delta, scancode, extended, hold_ms, button, key, text,
-                    });
+                    }, process_exe));
                 }
             }
             Frame::Bye { reason, .. } => return Ok(format!("主控结束会话：{reason}")),

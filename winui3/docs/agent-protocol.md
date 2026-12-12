@@ -137,6 +137,8 @@ mac  = HMAC-SHA256(key, rawBytes(nonce) || rawBytes(agentNonce))
 | `mcp_call` | 主控 → 代理 | `type`、`id`、`op`、`x`、`y`、`endX`、`endY`、`width`、`height`、`maxWidth`、`delta`、`scancode`、`extended`、`holdMs`、`button`、`key`、`text`（Rust 3.1.0+） |
 | `mcp_reply` | 代理 → 主控 | `type`、`id`、`ok`、`error`、`width`、`height`、`sourceWidth`、`sourceHeight`、`frameSeq`、`capturedAtMs`、`data` |
 
+窗口取帧扩展不更改握手或旧消息形状。主控在当前连接发 `mcp_call`（`op: "window_capabilities"`）；仅在收到 `ok: true` 且 `data: "window_capture_v1"` 后，才在同一连接发 `op: "observe_window"` 与 `processExe`。成功的 `mcp_reply` 额外携带 `windowBinding`，`data` 是原生客户区 PNG 的 base64，源尺寸与输出尺寸相同；`capturedAtMs` 是代理读到 WGC 帧时的 Unix 毫秒数。其他请求和回包省略扩展字段。主控的等待者及能力缓存属于具体 TCP 连接，重连后重新协商，旧连接回包不得作为当前连接结果。公开工具参见 [MCP 窗口取帧](window-mcp.md)。
+
 ### 5.3 嵌套结构
 
 `command.tasks[]` 元素为现有 `TaskConfig` 模型，共 40 个键，全部为 snake_case。完整键名见 `tests/fixtures/agent/command-minimal.ndjson`。任务类型由 `task_kind` 决定（`script` / `wait` / `finish`）。

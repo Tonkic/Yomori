@@ -374,6 +374,7 @@ public sealed class McpCallFrame : AgentFrame
     [JsonPropertyName("button")] public string Button { get; set; } = "";
     [JsonPropertyName("key")] public string Key { get; set; } = "";
     [JsonPropertyName("text")] public string Text { get; set; } = "";
+    [JsonPropertyName("processExe")] public string? ProcessExe { get; set; }
 }
 
 public sealed class McpReplyFrame : AgentFrame
@@ -387,6 +388,7 @@ public sealed class McpReplyFrame : AgentFrame
     [JsonPropertyName("frameSeq")] public long FrameSeq { get; set; }
     [JsonPropertyName("capturedAtMs")] public long CapturedAtMs { get; set; }
     [JsonPropertyName("data")] public string Data { get; set; } = "";
+    [JsonPropertyName("windowBinding")] public string? WindowBinding { get; set; }
 }
 
 public static class AgentProtocol
@@ -546,6 +548,7 @@ public static class AgentProtocol
                 fields["button"] = f.Button;
                 fields["key"] = f.Key;
                 fields["text"] = f.Text;
+                if (f.ProcessExe is not null) fields["processExe"] = f.ProcessExe;
                 break;
             case McpReplyFrame f:
                 fields["ok"] = f.Ok;
@@ -557,6 +560,7 @@ public static class AgentProtocol
                 fields["frameSeq"] = f.FrameSeq;
                 fields["capturedAtMs"] = f.CapturedAtMs;
                 fields["data"] = f.Data;
+                if (f.WindowBinding is not null) fields["windowBinding"] = f.WindowBinding;
                 break;
             default:
                 throw new InvalidDataException($"未知协议帧类型：{frame.GetType().Name}");

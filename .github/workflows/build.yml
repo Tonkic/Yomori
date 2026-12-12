@@ -281,6 +281,16 @@ jobs:
             -c Release -p:Platform=x64 -p:Version=${{ steps.ver.outputs.version }} `
             -r win-x64 --self-contained true -o $pub
 
+      - name: 验证窗口 MCP 与 Rust 代理协议
+        shell: pwsh
+        run: |
+          dotnet run --project winui3/tests/AgentWindowChecks/AgentWindowChecks.csproj --configuration Release
+          if ($LASTEXITCODE -ne 0) { throw '窗口 MCP 主控回归失败' }
+          cargo test --manifest-path winui3/agent-rs/Cargo.toml --lib window_capture::tests
+          if ($LASTEXITCODE -ne 0) { throw '窗口绑定代理回归失败' }
+          cargo test --manifest-path winui3/agent-rs/Cargo.toml --lib proto::tests::window_mcp_wire_contract
+          if ($LASTEXITCODE -ne 0) { throw '窗口 MCP 协议回归失败' }
+
       - name: 构建 Rust 会话代理
         shell: pwsh
         run: |
