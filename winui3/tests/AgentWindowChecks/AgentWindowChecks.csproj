@@ -8,6 +8,7 @@
   <ItemGroup>
     <Compile Include="..\..\src\Yomori.App\Services\AgentProtocol.cs" Link="Production\AgentProtocol.cs" />
     <Compile Include="..\..\src\Yomori.App\Services\AgentSessionServer.cs" Link="Production\AgentSessionServer.cs" />
+    <Compile Include="..\..\src\Yomori.App\Services\DirectGpuReadiness.cs" Link="Production\DirectGpuReadiness.cs" />
     <Compile Include="..\..\src\Yomori.App\Services\AgentKeyStore.cs" Link="Production\AgentKeyStore.cs" />
     <Compile Include="..\..\src\Yomori.App\Models\AgentVersionInfo.cs" Link="Production\AgentVersionInfo.cs" />
   </ItemGroup>

@@ -411,6 +411,8 @@ public sealed class AgentSessionServer : IDisposable
         static McpReplyFrame Replaced() => new() { Error = "窗口取帧期间代理连接已更换或已断开" };
     }
 
+    internal string? CurrentGeneration => _session is { IsFresh: true } session ? session.Generation : null;
+
     internal bool IsCurrentGeneration(string? generation) =>
         generation is not null && _session is { IsFresh: true } session && session.Generation == generation;
 

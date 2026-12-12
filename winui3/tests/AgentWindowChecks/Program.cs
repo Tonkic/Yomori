@@ -27,6 +27,44 @@ try
     var probe = server.CaptureGpuAsync(new McpCallFrame { Op = "gpu_info" }, null, deadline.Token);
     legacy.Reply(legacy.Expect("gpu_info"), true, "123");
     var (_, pinned, epoch) = await probe;
+    const string ready = """{"active":true,"gpuShared":true,"adapterLuid":123,"sharedTexture":"present:123:a","fatal":false}""";
+    const string settling = """{"active":true,"gpuShared":false,"adapterLuid":0,"sharedTexture":"present:123:a","fatal":false,"desktopState":"settling"}""";
+    DirectGpuReadiness Binding() => new(server, pinned, "present:123:a", 123, 0);
+    var binding = Binding();
+    Require(!binding.TryBegin(799, false) && binding.TryBegin(800, false), "Initial diagnostic not scheduled");
+    Require(!binding.TryBegin(801, true), "Overlapping GPU status requests");
+    binding.Complete(850, settling);
+    Require(binding.AdapterLuid == 0 && !binding.TryBegin(900, true), "Inactive or unthrottled GPU probe");
+    Require(!binding.TryBegin(1150, false) && binding.TryBegin(1200, true), "No bounded retry after settling");
+    binding.Complete(1250, ready);
+    Require(binding.AdapterLuid == 123 && !binding.TryBegin(4000, true), "Healthy producer kept polling");
+    foreach (var invalid in new[] { settling, "not-json", "{}", ready.Replace("123,", "456,"), ready.Replace("123,", "0,"),
+        ready.Replace(":a", ":b"), ready.Replace("false", "true"), ready.Replace("true", "false") })
+    {
+        var b = Binding();
+        Require(b.TryBegin(800, true), "Missing initial query");
+        b.Complete(900, invalid);
+        Require(b.AdapterLuid == 0, "Accepted invalid GPU status");
+        Require(!b.TryBegin(26000, true), "Probe continued after deadline");
+    }
+    var zero = Binding();
+    for (var now = 800; now < 25000; now += 400)
+    {
+        Require(zero.TryBegin(now, true), "A zero LUID must permit a later status probe");
+        zero.Complete(now, ready.Replace("123,", "0,"));
+    }
+    Require(!zero.TryBegin(25000, true) && zero.AdapterLuid == 0, "Persistent zero LUID exceeded its budget");
+    var cancelled = Binding();
+    Require(cancelled.TryBegin(800, true), "Missing in-flight query");
+    cancelled.Cancel();
+    cancelled.Complete(900, ready);
+    Require(cancelled.AdapterLuid == 0 && !cancelled.TryBegin(1400, true), "Disposed binding revived");
+    var late = Binding();
+    Require(late.TryBegin(800, true), "Missing delayed response test");
+    late.Complete(26000, ready);
+    Require(late.AdapterLuid == 0, "Accepted GPU status after deadline");
+    var replacedBinding = Binding();
+    Require(replacedBinding.TryBegin(800, true), "Missing connection replacement test");
     var request = new McpCallFrame { Op = "gpu_read", Width = 1920, Height = 1080, Text = "slot", Key = "binding", ProcessExe = processExe };
     var pending = server.CaptureGpuAsync(request, pinned, deadline.Token, epoch);
     var wire = legacy.Expect("gpu_read");
@@ -47,6 +85,9 @@ try
     Require((await desktop).Data == "desktop", "Legacy desktop calls must still work");
 
     using var first = await Connect();
+    replacedBinding.Complete(900, ready);
+    Require(replacedBinding.AdapterLuid == 0 && binding.AdapterLuid == 0, "GPU identity survived reconnect");
+    Console.WriteLine("Direct GPU startup readiness checks passed.");
     var (frame1, generation1) = await Capture(first, negotiate: true, "first-binding");
     Require(frame1.Ok && frame1.WindowBinding == "first-binding" && server.IsCurrentGeneration(generation1), "First window frame lacked a current generation");
 
