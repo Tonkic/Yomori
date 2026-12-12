@@ -19,6 +19,29 @@ try
     var (missing, missingGeneration) = await absent;
     Require(!missing.Ok && missingGeneration is null, "Missing capability must not yield a binding");
 
+    var gpu = server.CaptureGpuAsync(new McpCallFrame { Op = "gpu_info", ProcessExe = processExe }, null, deadline.Token);
+    var info = legacy.Expect("gpu_info");
+    Require(info.ProcessExe == processExe, "GPU scope lost on wire");
+    legacy.Reply(info, false, "", "unknown op");
+    await ExpectRejection(gpu);
+    var probe = server.CaptureGpuAsync(new McpCallFrame { Op = "gpu_info" }, null, deadline.Token);
+    legacy.Reply(legacy.Expect("gpu_info"), true, "123");
+    var (_, pinned, epoch) = await probe;
+    var request = new McpCallFrame { Op = "gpu_read", Width = 1920, Height = 1080, Text = "slot", Key = "binding", ProcessExe = processExe };
+    var pending = server.CaptureGpuAsync(request, pinned, deadline.Token, epoch);
+    var wire = legacy.Expect("gpu_read");
+    Require(wire is { Width: 1920, Height: 1080, Text: "slot", Key: "binding", ProcessExe: processExe }, "GPU slot lost on wire");
+    server.RevokeCaptures();
+    legacy.Reply(wire, true, "1");
+    await ExpectRejection(pending);
+    await ExpectRejection(server.CaptureGpuAsync(new McpCallFrame { Op = "gpu_confirm" }, pinned, deadline.Token, epoch));
+
+    static async Task ExpectRejection(Task operation)
+    {
+        try { await operation; } catch (InvalidOperationException) { return; }
+        throw new Exception("A rejected or revoked GPU request returned a frame");
+    }
+
     var desktop = server.CallMcpAsync(new McpCallFrame { Op = "observe" }, TimeSpan.FromSeconds(5), deadline.Token);
     legacy.Reply(legacy.Expect("observe"), true, "desktop");
     Require((await desktop).Data == "desktop", "Legacy desktop calls must still work");

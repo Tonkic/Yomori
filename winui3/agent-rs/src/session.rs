@@ -224,12 +224,37 @@ fn once(config: &SessionConfig, shared: &Arc<Shared>) -> Result<String, String> 
         move || {
             let mut windows = WindowFrames::default();
             let mut observed_epoch = None;
-            while let Ok(McpWork { call, process_exe, window_input, queued }) = mcp_rx.recv() {
+            loop {
+                let work = mcp_rx.recv_timeout(Duration::from_secs(1));
+                windows.expire_capture();
+                let McpWork { call, process_exe, window_input, queued } = match work {
+                    Ok(work) => work,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
                 abort_mcp.store(false, Ordering::Release);
                 if closed.load(Ordering::Acquire) { break; }
                 let reply = match call.op.as_str() {
                     "window_capabilities" => WindowFrames::capability(call.id),
                     "window_input_capabilities" => desktop::reply_data(call.id, window_input::CAPABILITY.to_string()),
+                    "gpu_info" | "gpu_read" | "gpu_control" | "gpu_png" | "gpu_confirm" => {
+                        let (epoch, leased, png_owner) = {
+                            let input = owner.window_input.lock().unwrap();
+                            (input.epoch(), input.blocks_legacy(), input.owns_lease(&call.button))
+                        };
+                        let reply = if call.op == "gpu_confirm" {
+                            windows.confirm_gpu(&call, epoch, leased)
+                        } else {
+                            windows.gpu_frame(&call, process_exe.as_deref(), epoch, leased, png_owner)
+                        };
+                        if call.op == "gpu_confirm" && matches!(&reply, Frame::McpReply { ok: true, .. }) {
+                            observed_epoch = Some(epoch);
+                        }
+                        reply
+                    }
+                    op if matches!(op.trim().to_ascii_lowercase().as_str(), "observe_window" | "observe" | "screenshot")
+                        && crate::gpu_direct_capture::publisher_running() =>
+                        desktop::fail_reply(&call.id, "直连模式只能从显存取帧"),
                     "observe_window" => {
                         observed_epoch = Some(owner.window_input.lock().unwrap().epoch());
                         windows.observe(call.id, process_exe.as_deref())
@@ -462,7 +487,7 @@ fn read_loop<R: std::io::Read>(
                 process_exe, window_input,
             } => {
                 let normalized = op.trim().to_ascii_lowercase();
-                if process_exe.is_some() && normalized != "observe_window"
+                if process_exe.is_some() && !matches!(normalized.as_str(), "observe_window" | "gpu_info" | "gpu_read" | "gpu_control" | "gpu_png")
                     || window_input.is_some() && normalized != "window_input" {
                     let _ = tx.send(desktop::fail_reply(&id, "窗口参数与操作不匹配"));
                 } else if matches!(normalized.as_str(), "abort" | "release_all" | "window_input_stop") {

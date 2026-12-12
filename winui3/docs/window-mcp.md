@@ -1,6 +1,6 @@
 # MCP 窗口取帧与输入
 
-`yomori_window_screenshot` 截取指定通道前台窗口的客户区，按原生像素返回 PNG。它不改变焦点、不发送输入，也不启动或重连代理。此工具需要支持 `window_capture_v1` 的主控和 Rust 会话代理；旧代理仍可使用 `yomori_screenshot` 截取通道桌面。
+`yomori_window_screenshot` 截取指定通道前台窗口的客户区，按原生像素返回 PNG。它不改变焦点、不发送输入，也不启动或重连代理。普通模式需要 `window_capture_v1`。选择 `direct_gpu` 后，通道和窗口截图均要求配套的显存代理；未就绪、无新帧或旧代理不支持时直接报错。连续读取可使用[本机共享帧接口](shared-frames.md)。
 
 ## 截取前台窗口
 
@@ -20,7 +20,7 @@
 | `sessionGeneration` | 当前代理连接的代次；代理重连后变化。 |
 | `windowBinding` | 该连接内的窗口不透明标识。它不是 HWND，也不授予输入权限。 |
 | `width`、`height` | 输出客户区的物理像素尺寸，不缩放。 |
-| `frameSeq`、`capturedAtMs` | 连接内递增的窗口帧序号、代理读到该帧时的 Unix 毫秒时间。 |
+| `frameSeq`、`capturedAtMs` | 观察序号与 Unix 毫秒时间。直连用 WGC 源时间；只读帧和可用于输入的观察序号不能混用。 |
 
 工具在取帧前、读取帧时和返回前核对窗口。如果目标无法唯一确认、不在前台、最小化，或核验发现连接、窗口身份或客户区变化，工具返回错误。只有 WGC 帧尺寸与已核验的窗口边界匹配时才裁出客户区。不支持的显示模式、捕获超时或 PNG 超过协议上限也会报错，不返回桌面或缓存画面。
 
@@ -32,7 +32,7 @@
 
 1. 调用 `yomori_window_screenshot`。用返回的 `windowBinding` 和 `frameSeq`（参数 `window_binding`、`frame_seq`）调用 `action: "acquire"`。从成功结果读取 `leaseId` 和 `leaseMs`。
 2. 传 `lease_id`、最新窗口绑定和帧序号，调用 `key_down` 或 `mouse_down`。键盘每次只接收一个 `key`，或一个 `scancode`（1–255，可加 `extended`）。鼠标按下传 `button`（`left`、`right` 或 `middle`）和客户区坐标 `x`、`y`。
-3. 需要时继续截取同一窗口。`move` 和 `wheel` 使用最新帧及客户区坐标；`wheel` 另传 `delta`（-24 至 24 的非零格数）。拖动依次调用 `mouse_down`、`move`、`mouse_up`。只接受最近一次成功观察，且帧龄必须小于 5 秒。
+3. 需要时继续截取同一窗口。直连 PNG 租约持有者须在后续截图中附带 `lease_id` 才能更新输入观察；其他截图只供读取。共享流则必须继续用申请租约前的同一控制流。`move` 和 `wheel` 使用最新帧及客户区坐标；`wheel` 另传 `delta`（-24 至 24 的非零格数）。拖动依次调用 `mouse_down`、`move`、`mouse_up`。只接受最近一次成功观察，且帧龄必须小于 5 秒。
 4. 调用 `key_up` 或 `mouse_up`，传原 `lease_id` 与要松开的键或鼠标键，不传新坐标，也不必先截图。结束时调用 `close` 清理并归还租约。
 
 租约自 `acquire` 起有效 5 秒，普通输入不会续期；需持续更久时，在到期前用同一 `lease_id` 和最新窗口帧调用 `renew`。应串行派发输入；只读观察不占用输入。租约阻止同一代理的旧 MCP 输入；已运行的代理任务会拒绝新租约，启动新的代理任务前会先清理已有租约。不要并行使用 RDP 手控、另一控制器或其他非 MCP 输入。Windows 会话内输入在派发前检查窗口与落点，不能锁住操作系统焦点，也不能以回执代替游戏内结果。

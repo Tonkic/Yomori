@@ -1,7 +1,7 @@
 # CHANGELOG
 
 本文件记录 **WinUI 3 版（`winui3/`）** 的变更。
-Python / PySide6 版（v1.0 RC1，legacy）的变更记录见仓库根的 [CHANGELOG.md](../CHANGELOG.md)。
+本文件不包含 Python / PySide6 旧版（v1.0 RC1）的变更记录。
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
@@ -12,6 +12,9 @@ Python / PySide6 版（v1.0 RC1，legacy）的变更记录见仓库根的 [CHANG
 覆盖 `v2.6.1` 之后的测试版变更。[提交对比](https://github.com/AITNR/Yomori/compare/v2.6.1...main)
 
 ### MCP
+
+- 直接显存模式下，通道截图和指定窗口截图都使用显卡采集。显卡或代理未就绪时会报错，不改用远程桌面图像。减少了查看器启动时的重复画面缓冲。
+- 新增本机工具 `yomori_frames`。配置访问令牌后，应用可以连续读取共享显存纹理或 BGRA 共享内存，不必逐帧传输 PNG。需同步更新主控和会话代理。
 
 - 新增只读工具 `yomori_window_screenshot`。使用通道 ID 和可执行文件名截取该会话前台窗口的原生客户区，并返回窗口绑定与连接代次。需更新会话代理；条件不符时返回错误，不使用通道桌面截图兜底。
 - 新增控制工具 `yomori_window_input`。对已核验的前台窗口分别发送按下与松开，可在持键期间继续读取窗口画面。租约超时、断连、目标失效或定向停止时，代理尝试释放该租约持有的键鼠。原有 `yomori_input` 的定时操作仍可使用。

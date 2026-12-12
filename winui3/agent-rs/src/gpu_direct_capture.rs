@@ -473,6 +473,7 @@ struct ActiveGpuPublisher {
     desktop_state: Arc<Mutex<String>>,
     last_error: Arc<Mutex<String>>,
     rebind: Arc<RebindChannel>,
+    exports: std::sync::mpsc::SyncSender<crate::wgc_capture::export::Export>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -480,6 +481,38 @@ static GPU_PUBLISHER: OnceLock<Mutex<Option<ActiveGpuPublisher>>> = OnceLock::ne
 
 fn publisher_slot() -> &'static Mutex<Option<ActiveGpuPublisher>> {
     GPU_PUBLISHER.get_or_init(|| Mutex::new(None))
+}
+
+pub(crate) fn publisher_running() -> bool {
+    publisher_slot().lock().map_or(true, |slot| slot.is_some())
+}
+
+pub(crate) fn active_adapter() -> Result<i64, String> {
+    let guard = publisher_slot().lock().map_err(|_| "显存发布器不可用")?;
+    let p = guard.as_ref().ok_or("显存发布器尚未启动")?;
+    let luid = p.adapter_luid.load(Ordering::Acquire) as i64;
+    if luid == 0 || p.stop.load(Ordering::Acquire) || p.fatal_error.load(Ordering::Acquire)
+        || !p.gpu_shared_active.load(Ordering::Acquire) || !is_default_input_desktop() || is_lock_or_logon_foreground() {
+        return Err("显存直传未就绪或桌面已切换".into());
+    }
+    Ok(luid)
+}
+
+pub(crate) fn export_frame(name: String, width: u32, height: u32) -> Result<(i64, i64), String> {
+    use crate::wgc_capture::export::{ticks, Export};
+    let (done, result) = std::sync::mpsc::sync_channel(1);
+    let timeout = Duration::from_millis(1200);
+    {
+        let guard = publisher_slot().lock().map_err(|_| "显存发布器不可用")?;
+        let p = guard.as_ref().ok_or("显存发布器已关闭")?;
+        p.exports.try_send(Export { name, width, height, after: ticks()?, deadline: Instant::now() + timeout, done })
+            .map_err(|_| "显存取帧忙或已关闭")?;
+        if let Ok(mut seq) = p.wake.0.lock() {
+            *seq = seq.wrapping_add(1);
+            p.wake.1.notify_all();
+        };
+    }
+    result.recv_timeout(timeout).map_err(|_| "等待新桌面显存帧超时或连接已断开")?
 }
 
 pub fn notify_input_activity() {
@@ -560,6 +593,7 @@ pub fn start_publisher(payload: String, target_fps: u32) -> Result<String, Strin
     let last_error = Arc::new(Mutex::new(String::new()));
     let shared_tex_name = Arc::new(Mutex::new(initial_tex_name.clone()));
     let rebind = Arc::new(RebindChannel::new());
+    let (exports, requests) = std::sync::mpsc::sync_channel::<crate::wgc_capture::export::Export>(1);
 
     let stop_bg = Arc::clone(&stop);
     let wake_bg = Arc::clone(&wake);
@@ -591,6 +625,7 @@ pub fn start_publisher(payload: String, target_fps: u32) -> Result<String, Strin
         let mut last_hb = Instant::now();
         let mut seen_wake_gen: u64 = 0;
         let mut current_tex_name = initial_tex_name;
+        let mut export: Option<crate::wgc_capture::export::Export> = None;
 
         while !stop_bg.load(Ordering::Relaxed) {
             let loop_start = Instant::now();
@@ -773,7 +808,12 @@ pub fn start_publisher(payload: String, target_fps: u32) -> Result<String, Strin
             // 3. 后台无可见预览视图时进入零拷贝休眠（CPU/GPU 占用归零，仅维持心跳）。
             let (managed, preview_active, fps_cap) = ctrl.read_consumer_ctrl();
             let warmed_up = ctrl.published_seq() >= 2;
-            let should_pause = managed && !preview_active && warmed_up;
+            if export.is_none() { export = requests.try_recv().ok(); }
+            if export.as_ref().is_some_and(|r| Instant::now() >= r.deadline || wgc.is_none() || fatal_bg.load(Ordering::Acquire)) {
+                if let Some(r) = export.take() { let _ = r.done.try_send(Err("显存源失效或取帧超时".into())); }
+            }
+            let preview = !managed || preview_active || !warmed_up;
+            let should_pause = !preview && export.is_none();
             if should_pause {
                 if !is_paused_bg.swap(true, Ordering::Relaxed) {
                     let base = if gpu_shared_bg.load(Ordering::Relaxed) {
@@ -821,7 +861,7 @@ pub fn start_publisher(payload: String, target_fps: u32) -> Result<String, Strin
             // 4. 纯 GPU 零拷贝采集推帧（WGC Texture → Shared Texture）。
             if let Some(capturer) = wgc.as_mut() {
                 if capturer.is_gpu_shared_attached() {
-                    match capturer.capture_latest_to_shared_gpu() {
+                    match capturer.capture_latest_to_shared_gpu(&mut export, preview) {
                         Ok(WgcCaptureStatus::FramePublished(_)) => {
                             let _ = ctrl.publish_seq(FLAG_WGC_ACTIVE | FLAG_GPU_SHARED_ACTIVE);
                             frames_bg.fetch_add(1, Ordering::Relaxed);
@@ -888,6 +928,7 @@ pub fn start_publisher(payload: String, target_fps: u32) -> Result<String, Strin
             desktop_state,
             last_error,
             rebind,
+            exports,
             worker: Some(worker),
         });
     }

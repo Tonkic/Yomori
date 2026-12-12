@@ -82,6 +82,9 @@ pub(crate) struct InputState {
 impl InputState {
     pub(crate) fn epoch(&self) -> u64 { self.epoch }
     pub(crate) fn blocks_legacy(&self) -> bool { self.lease.is_some() }
+    pub(crate) fn owns_lease(&self, id: &str) -> bool {
+        self.lease.as_ref().is_some_and(|l| !l.releasing && l.id == id && l.expires > Instant::now())
+    }
 
     pub(crate) fn stop(&mut self) -> Result<(), String> {
         self.stop_with(Held::dispatch)

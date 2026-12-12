@@ -213,11 +213,16 @@ fn validate_exe(exe: &str) -> bool {
         && !exe.chars().any(|c| c < ' ' || r#"<>:"/\|?*"#.contains(c))
 }
 
+#[path = "window_gpu.rs"]
+mod gpu;
+
 #[derive(Default)]
 pub(crate) struct WindowFrames {
     last: Option<(Window, String)>,
     sequence: i64,
     latest_input: Option<(BoundWindow, Instant)>,
+    gpu: Option<gpu::GpuWindow>,
+    input_source: String,
 }
 
 impl WindowFrames {
@@ -237,6 +242,7 @@ impl WindowFrames {
             Ok((target, width, height, time, png)) => {
                 let (binding, frame_seq) = self.record(target.window.clone());
                 self.latest_input = Some((target, began));
+                self.input_source.clear();
                 Frame::McpReply { id, ok: true, error: String::new(), width, height,
                     source_width: width, source_height: height, frame_seq, captured_at_ms: time,
                     data: secret::base64_encode(&png), window_binding: Some(binding) }
@@ -298,6 +304,16 @@ mod tests {
         Window { hwnd: 1, pid: 2, tid: 3, started_at: 4, session: 5,
             client: Rect { left: -199, top: 20, right: -99, bottom: 80 },
             frame: Rect { left: -200, top: 10, right: -98, bottom: 81 } }
+    }
+
+    #[test]
+    fn exports_only_to_controller_slots() {
+        use crate::wgc_capture::export::valid_slot;
+        let id = "0123456789abcdef0123456789abcdef";
+        assert!(valid_slot(&format!(r"Global\YomoriFrame_{id}")));
+        assert!(!valid_slot(&format!(r"Local\YomoriRead_{id}")));
+        assert!(!valid_slot(&format!(r"Global\YomoriFrame_{id}0")));
+        assert!(!valid_slot(r"Global\YomoriFrame_../../other"));
     }
 
     #[test]

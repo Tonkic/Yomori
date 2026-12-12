@@ -414,6 +414,38 @@ public sealed class AgentSessionServer : IDisposable
     internal bool IsCurrentGeneration(string? generation) =>
         generation is not null && _session is { IsFresh: true } session && session.Generation == generation;
 
+    internal int? CaptureEpoch(string generation) =>
+        _session is { IsFresh: true } session && session.Generation == generation
+            ? Volatile.Read(ref session.WindowInputStopEpoch) : null;
+
+    internal void RevokeCaptures()
+    {
+        if (_session is { } session) Interlocked.Increment(ref session.WindowInputStopEpoch);
+    }
+
+    // gpu_info is the capability probe and size negotiation. Never retry via an
+    // older screenshot opcode, even when the peer does not recognize this one.
+    internal async Task<(McpReplyFrame Reply, string Generation, int Epoch)> CaptureGpuAsync(
+        McpCallFrame call, string? expectedGeneration, CancellationToken cancellation, int? expectedEpoch = null)
+    {
+        if (_session is not { IsFresh: true, SupportsMcpDesktop: true } session ||
+            (expectedGeneration is not null && session.Generation != expectedGeneration))
+            throw new InvalidOperationException("显存取帧连接不可用或已换代");
+        var epoch = Volatile.Read(ref session.WindowInputStopEpoch);
+        if (expectedEpoch.HasValue && expectedEpoch != epoch) throw new InvalidOperationException("取帧已停止");
+        if (!await session.WindowCaptureGate.WaitAsync(1500, cancellation).ConfigureAwait(false))
+            throw new InvalidOperationException("此通道正在取帧");
+        try
+        {
+            bool Valid() => epoch == Volatile.Read(ref session.WindowInputStopEpoch) && IsCurrent(session);
+            var reply = await CallMcpAsync(session, call, TimeSpan.FromSeconds(4), cancellation, Valid).ConfigureAwait(false);
+            if (!Valid()) throw new InvalidOperationException("取帧已取消或代理已换代");
+            if (!reply.Ok) throw new InvalidOperationException($"显存取帧失败，请核对代理版本和窗口：{reply.Error}");
+            return (reply, session.Generation, epoch);
+        }
+        finally { session.WindowCaptureGate.Release(); }
+    }
+
     internal async Task<McpReplyFrame> WindowInputAsync(string generation, McpCallFrame call, CancellationToken cancellation)
     {
         if (_session is not { IsFresh: true } session || session.Generation != generation)

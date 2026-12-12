@@ -110,7 +110,14 @@ public sealed class DirectGpuBridge : IDisposable
     public uint Width => _width;
     public uint Height => _height;
     public long PreferredAdapterLuid => Volatile.Read(ref _agentAdapterLuid);
-    public bool IsGpuActive => _ctrl is { ProducerOnline: true, IsGpuSharedActive: true } && !Volatile.Read(ref _fatal);
+    public bool IsGpuActive
+    {
+        get
+        {
+            lock (_gate) return _disposed == 0 && _ctrl is { ProducerOnline: true, IsGpuSharedActive: true }
+                && !Volatile.Read(ref _fatal);
+        }
+    }
     public bool IsFatal => Volatile.Read(ref _fatal);
     public string? FatalError => Volatile.Read(ref _fatalError);
     public string StatusMessage => Volatile.Read(ref _statusMessage);

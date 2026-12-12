@@ -137,6 +137,12 @@ mac  = HMAC-SHA256(key, rawBytes(nonce) || rawBytes(agentNonce))
 | `mcp_call` | 主控 → 代理 | `type`、`id`、`op`、`x`、`y`、`endX`、`endY`、`width`、`height`、`maxWidth`、`delta`、`scancode`、`extended`、`holdMs`、`button`、`key`、`text`（Rust 3.1.0+） |
 | `mcp_reply` | 代理 → 主控 | `type`、`id`、`ok`、`error`、`width`、`height`、`sourceWidth`、`sourceHeight`、`frameSeq`、`capturedAtMs`、`data` |
 
+**直接显存模式。** 主控在同一连接发送 `gpu_info`（可带 `processExe`）。成功时 `data` 是十进制 LUID，`frameSeq` 为 0，返回原生尺寸和可选的内部窗口绑定。代理不支持、连接代次或停止代次改变时拒绝，不改发 `observe` 或 `observe_window`。
+
+`gpu_read`（只读）、`gpu_control`（窗口控制观察）、`gpu_png`（兼容 PNG）复用 `text` 传主控生成的内部槽名、`key` 传内部绑定，`width/height` 指定原生尺寸。直连 PNG 可用 `button` 传原租约 ID。回包 `data` 和 `frameSeq` 均为 WGC 源时间刻度，`capturedAtMs` 为换算后的 Unix 毫秒。像素经独立共享纹理交付，不在这个回包内。待确认帧不含 `windowBinding`；仅在窗口 PNG 编码或应用消费成功后，主控用 `gpu_confirm` 的 `text` 和 `key` 传原槽名和源刻度，代理复核身份、代次和帧龄，返回输入观察的绑定和序号。普通只读流不发送确认。不要记录内部槽名、绑定或租约 ID。见[本机共享帧](shared-frames.md)。
+
+**普通模式。**
+
 窗口取帧扩展不更改握手或旧消息形状。主控在当前连接发 `mcp_call`（`op: "window_capabilities"`）；仅在收到 `ok: true` 且 `data: "window_capture_v1"` 后，才在同一连接发 `op: "observe_window"` 与 `processExe`。成功的 `mcp_reply` 额外携带 `windowBinding`，`data` 是原生客户区 PNG 的 base64，源尺寸与输出尺寸相同；`capturedAtMs` 是代理读到 WGC 帧时的 Unix 毫秒数。其他请求和回包省略扩展字段。主控的等待者及能力缓存属于具体 TCP 连接，重连后重新协商，旧连接回包不得作为当前连接结果。公开工具参见 [MCP 窗口取帧](window-mcp.md)。
 
 输入扩展在同一连接另行探测 `op: "window_input_capabilities"`，要求 `ok: true` 且 `data: "window_input_v1"`。合并上游后的测试包使用 Rust 3.2.9；版本号不能代替能力探测。探测通过后才发送 `op: "window_input"` 及 `windowInput` 对象：`action`、`binding`（可选）、`frameSeq`（可选）、`leaseId`（可选）。键、坐标、鼠标键、滚轮量复用原有 `mcp_call` 字段。`acquire` 成功时 `data` 为租约 ID；其他操作成功时为空。`op: "window_input_stop"` 不携带扩展字段，在目标连接的读取路径上使排队的旧输入失效并清理该租约，不停止任务队列。代理在连接关闭时也尝试清理；释放失败则保留待清理状态，拒绝新输入并继续尝试。主控不会在新连接重发回执不确定的动作。公开参数参见 [MCP 窗口取帧与输入](window-mcp.md)。

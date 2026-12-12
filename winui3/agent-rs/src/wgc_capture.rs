@@ -15,6 +15,8 @@ use std::sync::{Arc, Condvar, Mutex};
 #[path = "wgc_window.rs"]
 mod window;
 pub(crate) use window::capture_window_bgra;
+#[path = "frame_export.rs"]
+pub(crate) mod export;
 
 const RO_INIT_MULTITHREADED: u32 = 1;
 const RPC_E_CHANGED_MODE: i32 = 0x8001_0106_u32 as i32;
@@ -537,9 +539,14 @@ pub struct WgcCapturer {
     last_gpu_h: u32,
     last_gpu_format: u32,
     has_last_gpu_frame: bool,
+    _apartment: Option<MonitorApartment>,
 }
 
-unsafe impl Send for WgcCapturer {}
+// RoUninitialize must balance each successful RoInitialize on this same thread.
+struct MonitorApartment;
+impl Drop for MonitorApartment {
+    fn drop(&mut self) { unsafe { RoUninitialize() }; }
+}
 
 unsafe fn query_adapter_info(dxgi_dev: *mut c_void) -> (String, i64) {
     let mut adapter: *mut c_void = std::ptr::null_mut();
@@ -623,12 +630,15 @@ impl WgcCapturer {
         if hr_ro < 0 && hr_ro != RPC_E_CHANGED_MODE {
             return Err(format!("RoInitialize 失败：0x{:08X}", hr_ro as u32));
         }
+        let apartment = (hr_ro >= 0).then(|| MonitorApartment);
 
         let hmon = unsafe { MonitorFromPoint(Point { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
         if hmon == 0 {
             return Err("MonitorFromPoint 未找到主显示器".to_string());
         }
-        Self::new_for_target(wake, preferred_luid, hmon, None)
+        let mut capture = Self::new_for_target(wake, preferred_luid, hmon, None)?;
+        capture._apartment = apartment;
+        Ok(capture)
     }
 
     fn new_for_target(
@@ -636,7 +646,7 @@ impl WgcCapturer {
         window_size: Option<SizeInt32>,
     ) -> Result<Self, String> {
 
-        // 创建带 BGRA_SUPPORT 的 D3D11 设备（优先硬件，失败退 WARP）。
+        // Only legacy, unpinned window capture may use software rendering.
         let mut device: *mut c_void = std::ptr::null_mut();
         let mut context: *mut c_void = std::ptr::null_mut();
         let mut fl: u32 = 0;
@@ -659,7 +669,7 @@ impl WgcCapturer {
             )
         };
         unsafe { com_release(adapter) };
-        if preferred_luid.is_none() && (hr_d3d < 0 || device.is_null() || context.is_null()) {
+        if window_size.is_some() && preferred_luid.is_none() && (hr_d3d < 0 || device.is_null() || context.is_null()) {
             hr_d3d = unsafe {
                 D3D11CreateDevice(
                     std::ptr::null_mut(),
@@ -897,6 +907,7 @@ impl WgcCapturer {
         }
 
         Ok(Self {
+            _apartment: None,
             hmon: if window_size.is_none() { target } else { 0 },
             device,
             context,
@@ -1126,7 +1137,7 @@ impl WgcCapturer {
 
     /// 纯共享显存模式专用（Direct GPU）：排空 WGC 帧池并直接 GPU→GPU 拷贝进跨会话共享纹理，
     /// 绝不创建或映射 CPU staging 纹理。
-    pub fn capture_latest_to_shared_gpu(&mut self) -> Result<WgcCaptureStatus, String> {
+    pub(crate) fn capture_latest_to_shared_gpu(&mut self, export: &mut Option<export::Export>, preview: bool) -> Result<WgcCaptureStatus, String> {
         if !self.is_gpu_shared_attached() {
             return Err("跨会话共享显存纹理尚未挂载".to_string());
         }
@@ -1223,6 +1234,19 @@ impl WgcCapturer {
                 ));
             }
 
+            if let Some(request) = export.as_ref() {
+                let result = request.try_frame(self, latest_frame, tex);
+                if !matches!(result, Ok(None)) {
+                    if let Some(request) = export.take() {
+                        let _ = request.done.try_send(result.and_then(|stamp| stamp.ok_or_else(|| "无新帧".into())));
+                    }
+                }
+            }
+            if !preview {
+                unsafe { com_release(tex) };
+                skipped_busy = true;
+                return Ok(0);
+            }
             if self.presentation_slots.is_some() {
                 let cache = if self.ensure_last_gpu_tex(&desc) { self.last_gpu_tex } else { std::ptr::null_mut() };
                 let result = self.presentation_slots.as_mut().unwrap().publish(self.context, tex, cache);
