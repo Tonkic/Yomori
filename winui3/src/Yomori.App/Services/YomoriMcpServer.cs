@@ -52,6 +52,10 @@ public sealed class YomoriMcpServer : IDisposable
             "向已连接通道执行原子桌面输入：click / double_click / move / drag / wheel / key / type。按键支持键名（Esc、Enter、F8、Ctrl+C）；文本输入用 action=\"type\" + text。",
             """{"type":"object","properties":{"channel":{"type":"string","description":"通道名、用户名或 ID；单通道在线时可省略"},"action":{"type":"string","enum":["click","double_click","move","drag","wheel","key","type"],"description":"输入类型"},"x":{"type":"integer","minimum":0,"description":"目标横坐标（鼠标类动作必填）"},"y":{"type":"integer","minimum":0,"description":"目标纵坐标（鼠标类动作必填）"},"end_x":{"type":"integer","minimum":0,"description":"拖拽终点横坐标（drag 必填）"},"end_y":{"type":"integer","minimum":0,"description":"拖拽终点纵坐标（drag 必填）"},"delta":{"type":"integer","minimum":-24,"maximum":24,"description":"滚轮格数（正数向上滚，负数向下滚）"},"key":{"type":"string","description":"键名或组合键，如 Esc、Enter、Space、F8、Up、Ctrl+C"},"text":{"type":"string","maxLength":2000,"description":"action=\"type\" 时输入的中英文文本"},"scancode":{"type":"integer","minimum":1,"maximum":255,"description":"可选硬件扫描码兜底"},"extended":{"type":"boolean","description":"扫描码扩展键标志"},"hold_ms":{"type":"integer","minimum":0,"maximum":6000,"description":"按住或拖拽持续毫秒数"},"button":{"type":"string","enum":["left","right","middle"],"description":"鼠标按键，默认 left"}},"required":["action"],"additionalProperties":false}""",
             readOnly: false, destructive: false, idempotent: false),
+        Tool("yomori_window_input", "在绑定窗口中按下和松开键鼠",
+            "仅支持明确通道 ID 和窗口截图对应连接。acquire 获取 5 秒独占租约；renew 续约；key_down/up、mouse_down/up 独立执行；close 释放所有持有输入；stop 定向清理，不停止任务队列。",
+            """{"type":"object","properties":{"channel_id":{"type":"string","minLength":1},"session_generation":{"type":"string","minLength":1},"action":{"type":"string","enum":["acquire","renew","close","key_down","key_up","mouse_down","mouse_up","move","wheel","stop"]},"window_binding":{"type":"string"},"frame_seq":{"type":"integer","minimum":1},"lease_id":{"type":"string"},"key":{"type":"string","maxLength":64},"scancode":{"type":"integer","minimum":1,"maximum":255},"extended":{"type":"boolean"},"button":{"type":"string","enum":["left","right","middle"]},"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"delta":{"type":"integer","minimum":-24,"maximum":24}},"required":["channel_id","session_generation","action"],"additionalProperties":false}""",
+            readOnly: false, destructive: false, idempotent: false),
         Tool("yomori_tasks", "查询或控制日常任务队列",
             "查看任务清单（list），启动（start）或停止（stop）日常队列，或按名称/序号启用与禁用单个任务（enable/disable）。",
             """{"type":"object","properties":{"action":{"type":"string","enum":["list","start","stop","enable","disable"],"description":"默认 list 查看任务；start 启动队列；stop 停止队列；enable/disable 开关单个任务"},"channel":{"type":"string","description":"list 时可选按通道筛选"},"task":{"type":"string","description":"enable/disable 时的任务名称或 1 基序号"}},"additionalProperties":false}""",
@@ -280,8 +284,9 @@ public sealed class YomoriMcpServer : IDisposable
     {
         if (!root.TryGetProperty("params", out var p) || p.ValueKind != JsonValueKind.Object) throw new McpRpcException(-32602, "缺少 params");
         var tool = p.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
-        var args = p.TryGetProperty("arguments", out var a) && a.ValueKind == JsonValueKind.Object
-            ? JsonSerializer.Deserialize<ToolArgs>(a.GetRawText(), JsonRead) ?? new ToolArgs() : new ToolArgs();
+        var hasArgs = p.TryGetProperty("arguments", out var a) && a.ValueKind == JsonValueKind.Object;
+        var args = hasArgs && tool is not ("yomori_window_screenshot" or "yomori_window_input")
+            ? a.Deserialize<ToolArgs>(JsonRead) ?? new ToolArgs() : new ToolArgs();
 
         var isReadOnly = tool is "yomori_status" or "yomori_screenshot" or "yomori_observe" or "yomori_window_screenshot"
             || (tool == "yomori_tasks" && (string.IsNullOrWhiteSpace(args.Action) || string.Equals(args.Action.Trim(), "list", StringComparison.OrdinalIgnoreCase)));
@@ -296,6 +301,7 @@ public sealed class YomoriMcpServer : IDisposable
             "yomori_status" => await StatusAsync(args).ConfigureAwait(false),
             "yomori_screenshot" or "yomori_observe" => await ScreenshotAsync(args).ConfigureAwait(false),
             "yomori_window_screenshot" => await WindowScreenshotAsync(a).ConfigureAwait(false),
+            "yomori_window_input" => await WindowInputAsync(a).ConfigureAwait(false),
             "yomori_connect" => await ConnectAsync(args).ConfigureAwait(false),
             "yomori_input" => await InputAsync(args).ConfigureAwait(false),
             "yomori_tasks" => await TasksAsync(args).ConfigureAwait(false),
@@ -394,6 +400,70 @@ public sealed class YomoriMcpServer : IDisposable
             width = reply.Width, height = reply.Height, frameSeq = reply.FrameSeq, capturedAtMs = reply.CapturedAtMs,
         };
         return new { content = new object[] { new { type = "image", data = reply.Data, mimeType = "image/png" }, new { type = "text", text = JsonSerializer.Serialize(meta, JsonWrite) } }, structuredContent = meta };
+    }
+
+    private async Task<object> WindowInputAsync(JsonElement input)
+    {
+        if (input.ValueKind != JsonValueKind.Object) return Err("缺少窗口输入参数");
+        WindowInputArgs args;
+        try { args = input.Deserialize<WindowInputArgs>()!; }
+        catch (JsonException) { throw new McpRpcException(-32602, "窗口输入字段或类型无效"); }
+        var id = args.ChannelId?.Trim();
+        var generation = args.Generation;
+        var action = args.Action;
+        if (string.IsNullOrWhiteSpace(id) || generation is null || !Guid.TryParseExact(generation, "N", out _))
+            return Err("需要确切 channel_id 和窗口截图返回的 session_generation");
+        if (action is not ("acquire" or "renew" or "close" or "key_down" or "key_up" or "mouse_down" or "mouse_up" or "move" or "wheel" or "stop"))
+            return Err("未知窗口输入动作");
+        if (action is not ("acquire" or "stop") && string.IsNullOrWhiteSpace(args.LeaseId))
+            return Err("此动作需要有效 lease_id");
+        if (action is not ("key_up" or "mouse_up" or "close" or "stop") &&
+            (string.IsNullOrWhiteSpace(args.WindowBinding) || args.FrameSeq is null or <= 0))
+            return Err("此动作需要最新窗口截图的 window_binding 与 frame_seq");
+        if ((action is "mouse_down" or "move" or "wheel") && (args.X is null or < 0 || args.Y is null or < 0))
+            return Err("鼠标定位需要客户区内的 x 和 y");
+        if ((action is "mouse_down" or "mouse_up") && args.Button is not ("left" or "right" or "middle"))
+            return Err("需要 left、right 或 middle 鼠标键");
+        if (action == "wheel" && args.Delta is null or < -24 or 0 or > 24)
+            return Err("delta 必须是 -24 到 24 的非零整数");
+        if (args.Scancode is < 1 or > 255) return Err("scancode 必须为 1–255");
+        if ((action is "key_down" or "key_up") && (args.Key?.Length > 64 ||
+            (string.IsNullOrWhiteSpace(args.Key) && args.Scancode is null or <= 0 or > 255)))
+            return Err("需要一个键名或 1–255 的 scancode");
+        var (channel, server) = await ResolveExactChannelAsync(id).ConfigureAwait(false);
+        if (channel is null || server is null) return Err("找不到此通道 ID 或代理未连接");
+        var call = new McpCallFrame
+        {
+            Op = action == "stop" ? "window_input_stop" : "window_input",
+            WindowInput = action == "stop" ? null : new WindowInputFrame
+            { Action = action, Binding = args.WindowBinding, FrameSeq = args.FrameSeq, LeaseId = args.LeaseId },
+            X = args.X ?? 0, Y = args.Y ?? 0, Delta = args.Delta ?? 0, Button = args.Button ?? "",
+            Key = args.Key ?? "", Scancode = args.Scancode ?? 0, Extended = args.Extended ?? false,
+        };
+        var reply = await server.WindowInputAsync(generation, call, CancellationToken.None).ConfigureAwait(false);
+        if (!reply.Ok) return new { isError = true, content = new[] { new { type = "text", text = reply.Error } },
+            structuredContent = new { delivery = reply.DeliveryUncertain ? "uncertain" : "rejected",
+                cleanupConfirmed = reply.CleanupConfirmed } };
+        return Ok(new { channelId = channel.Id, sessionGeneration = generation, action,
+            leaseId = action == "acquire" ? reply.Data : null, leaseMs = action is "acquire" or "renew" ? (int?)5000 : null });
+    }
+
+    [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+    private sealed record WindowInputArgs
+    {
+        [JsonPropertyName("channel_id")] public string? ChannelId { get; init; }
+        [JsonPropertyName("session_generation")] public string? Generation { get; init; }
+        [JsonPropertyName("action")] public string? Action { get; init; }
+        [JsonPropertyName("window_binding")] public string? WindowBinding { get; init; }
+        [JsonPropertyName("frame_seq")] public long? FrameSeq { get; init; }
+        [JsonPropertyName("lease_id")] public string? LeaseId { get; init; }
+        [JsonPropertyName("x")] public int? X { get; init; }
+        [JsonPropertyName("y")] public int? Y { get; init; }
+        [JsonPropertyName("delta")] public int? Delta { get; init; }
+        [JsonPropertyName("button")] public string? Button { get; init; }
+        [JsonPropertyName("key")] public string? Key { get; init; }
+        [JsonPropertyName("scancode")] public int? Scancode { get; init; }
+        [JsonPropertyName("extended")] public bool? Extended { get; init; }
     }
 
     private Task<(RdpChannel? Channel, AgentSessionServer? Server)> ResolveExactChannelAsync(string channelId) =>

@@ -1,4 +1,4 @@
-# MCP 窗口取帧
+# MCP 窗口取帧与输入
 
 `yomori_window_screenshot` 截取指定通道前台窗口的客户区，按原生像素返回 PNG。它不改变焦点、不发送输入，也不启动或重连代理。此工具需要支持 `window_capture_v1` 的主控和 Rust 会话代理；旧代理仍可使用 `yomori_screenshot` 截取通道桌面。
 
@@ -25,3 +25,18 @@
 工具在取帧前、读取帧时和返回前核对窗口。如果目标无法唯一确认、不在前台、最小化，或核验发现连接、窗口身份或客户区变化，工具返回错误。只有 WGC 帧尺寸与已核验的窗口边界匹配时才裁出客户区。不支持的显示模式、捕获超时或 PNG 超过协议上限也会报错，不返回桌面或缓存画面。
 
 `yomori_input` 仍是通道级接口，不接受这份绑定。不要用窗口 PNG 的客户区坐标直接调用通道级输入。
+
+## 按下后根据画面决定何时松开
+
+在主控启用 MCP 的控制模式，并更新主控及会话代理以支持 `window_input_v1`。所有 `yomori_window_input` 调用都传同一个实际 `channel_id` 和截图中的 `sessionGeneration`（参数 `session_generation`）。不要根据通道名或新连接重试旧动作。
+
+1. 调用 `yomori_window_screenshot`。用返回的 `windowBinding` 和 `frameSeq`（参数 `window_binding`、`frame_seq`）调用 `action: "acquire"`。从成功结果读取 `leaseId` 和 `leaseMs`。
+2. 传 `lease_id`、最新窗口绑定和帧序号，调用 `key_down` 或 `mouse_down`。键盘每次只接收一个 `key`，或一个 `scancode`（1–255，可加 `extended`）。鼠标按下传 `button`（`left`、`right` 或 `middle`）和客户区坐标 `x`、`y`。
+3. 需要时继续截取同一窗口。`move` 和 `wheel` 使用最新帧及客户区坐标；`wheel` 另传 `delta`（-24 至 24 的非零格数）。拖动依次调用 `mouse_down`、`move`、`mouse_up`。只接受最近一次成功观察，且帧龄必须小于 5 秒。
+4. 调用 `key_up` 或 `mouse_up`，传原 `lease_id` 与要松开的键或鼠标键，不传新坐标，也不必先截图。结束时调用 `close` 清理并归还租约。
+
+租约自 `acquire` 起有效 5 秒，普通输入不会续期；需持续更久时，在到期前用同一 `lease_id` 和最新窗口帧调用 `renew`。应串行派发输入；只读观察不占用输入。租约阻止同一代理的旧 MCP 输入；已运行的代理任务会拒绝新租约，启动新的代理任务前会先清理已有租约。不要并行使用 RDP 手控、另一控制器或其他非 MCP 输入。Windows 会话内输入在派发前检查窗口与落点，不能锁住操作系统焦点，也不能以回执代替游戏内结果。
+
+超时、代理断开、持键期间目标失效或调用 `close` 时，代理尝试释放这份租约记录的键鼠。紧急情况下调用 `action: "stop"`，只传目标通道 ID 和原连接代次，不传租约 ID 或帧。它不会停止任务队列或清理其他通道。发生超时、断开或释放未确认时，不要重发按下；等待原连接清理或租约到期，重新观察后再决定是否恢复。不能确认释放时，代理会继续尝试，不接受新输入。
+
+代理调用失败时，错误结果的 `structuredContent.delivery` 为 `rejected` 或 `uncertain`。`cleanupConfirmed` 为 `true` 时表示原代理确认该租约已清理；`false` 表示未确认；省略或 `null` 表示没有单独的清理确认。即使已确认清理，也不要把该错误当作游戏已执行或未执行的证明。

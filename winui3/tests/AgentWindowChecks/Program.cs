@@ -36,14 +36,69 @@ try
     var (frame2, generation2) = await Capture(second, negotiate: true, "second-binding");
     Require(frame2.Ok && frame2.WindowBinding == "second-binding" && generation2 != generation1
         && server.IsCurrentGeneration(generation2), "The new connection must negotiate and use a new generation");
+
+    McpCallFrame Press() => new() { Op = "window_input", Key = "W",
+        WindowInput = new WindowInputFrame { Action = "key_down", Binding = "second-binding", FrameSeq = 2, LeaseId = "mock-lease" } };
+    Require(!(await server.WindowInputAsync(generation1!, Press(), deadline.Token)).Ok, "Old generation must not dispatch on new connection");
+    var unsupportedInput = server.WindowInputAsync(generation2!, Press(), deadline.Token);
+    var inputProbe = second.Expect("window_input_capabilities");
+    Require(inputProbe.WindowInput is null, "Capability probe must omit extension fields");
+    second.Reply(inputProbe, false, "", "unsupported");
+    Require(!(await unsupportedInput).Ok, "Old agents must not receive window inputs");
+
+    var interrupted = server.WindowInputAsync(generation2!, Press(), deadline.Token);
+    var pendingProbe = second.Expect("window_input_capabilities");
+    Require(!(await server.WindowInputAsync(generation2!, new McpCallFrame { Op = "window_input_stop" }, deadline.Token)).Ok,
+        "Stop must not send an unsupported command during negotiation");
+    second.Reply(pendingProbe, true, "window_input_v1");
+    Require(!(await interrupted).Ok, "Stop must fence the input waiting on negotiation");
+
+    var noReply = server.WindowInputAsync(generation2!, Press(), deadline.Token);
+    second.Reply(second.Expect("window_input_capabilities"), true, "window_input_v1");
+    var down = second.Expect("window_input");
+    Require(down.WindowInput is { Action: "key_down", FrameSeq: 2, LeaseId: "mock-lease" } && down.Key == "W", "Input fields lost on wire");
+    // Lose the down reply. The next request must be a targeted stop, not another down.
+    second.Reply(second.Expect("window_input_stop"), true, "");
+    var uncertain = await noReply;
+    Require(!uncertain.Ok && uncertain.DeliveryUncertain && uncertain.CleanupConfirmed == true,
+        "Timeout must report failure and confirm cleanup separately");
+
+    var release = server.WindowInputAsync(generation2!, new McpCallFrame { Op = "window_input", Key = "W",
+        WindowInput = new WindowInputFrame { Action = "key_up", LeaseId = "mock-lease" } }, deadline.Token);
+    var up = second.Expect("window_input");
+    Require(up.WindowInput is { Action: "key_up", FrameSeq: null }, "Up must not require a fresh frame");
+    second.Reply(up, true, "");
+    Require((await release).Ok, "Explicit up reply not relayed");
+
+    using var otherServer = new AgentSessionServer(0, user, keyPath, Console.WriteLine);
+    otherServer.Start();
+    using var other = await Connect(otherServer);
+    var (_, otherGeneration) = await Capture(other, negotiate: true, "other-binding", otherServer);
+    var otherInput = otherServer.WindowInputAsync(otherGeneration!, Press(), deadline.Token);
+    other.Reply(other.Expect("window_input_capabilities"), true, "window_input_v1");
+    var otherDown = other.Expect("window_input");
+    var stopSecond = server.WindowInputAsync(generation2!, new McpCallFrame { Op = "window_input_stop" }, deadline.Token);
+    second.Reply(second.Expect("window_input_stop"), true, "");
+    Require((await stopSecond).Ok, "Directed stop did not get the target connection's reply");
+    other.Reply(otherDown, true, "");
+    Require((await otherInput).Ok, "Directed stop must not invalidate input on another connection");
+
+    var inFlight = server.WindowInputAsync(generation2!, Press(), deadline.Token);
+    second.Expect("window_input");
+    using var third = await Connect();
+    var disconnected = await inFlight;
+    Require(!disconnected.Ok && disconnected.DeliveryUncertain && disconnected.CleanupConfirmed == false,
+        "Replacing a connection must report unconfirmed cleanup without retrying its input");
+    var (frame3, _) = await Capture(third, negotiate: true, "third-binding");
+    Require(frame3.Ok, "Old input or its cleanup leaked into the replacement connection");
     Console.WriteLine("Window MCP session checks passed.");
 
-    async Task<FakeAgent> Connect()
+    async Task<FakeAgent> Connect(AgentSessionServer? target = null)
     {
         var tcp = new TcpClient();
         try
         {
-            await tcp.ConnectAsync("127.0.0.1", server.ListeningPort, deadline.Token);
+            await tcp.ConnectAsync("127.0.0.1", (target ?? server).ListeningPort, deadline.Token);
             tcp.ReceiveTimeout = 5000;
             tcp.SendTimeout = 5000;
             var fake = new FakeAgent(tcp, user, key);
@@ -54,9 +109,9 @@ try
         catch { tcp.Dispose(); throw; }
     }
 
-    async Task<(McpReplyFrame, string?)> Capture(FakeAgent fake, bool negotiate, string binding)
+    async Task<(McpReplyFrame, string?)> Capture(FakeAgent fake, bool negotiate, string binding, AgentSessionServer? target = null)
     {
-        var capture = server.CaptureWindowAsync(processExe, deadline.Token);
+        var capture = (target ?? server).CaptureWindowAsync(processExe, deadline.Token);
         if (negotiate) fake.Reply(fake.Expect("window_capabilities"), true, "window_capture_v1");
         var observe = fake.Expect("observe_window");
         Require(observe.ProcessExe == processExe, "Process selector changed in flight");

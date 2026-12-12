@@ -532,7 +532,7 @@ fn unicode_in(unit: u16, up: bool) -> NativeInput {
     NativeInput { input_type: INPUT_KEYBOARD, u: InputUnion { ki: KeybdInput { w_vk: 0, w_scan: unit, dw_flags: KEY_UNICODE | if up { KEY_UP } else { 0 }, time: 0, dw_extra_info: 0 } } }
 }
 
-fn send_key(sc: u16, ext: bool, up: bool) -> Result<(), String> {
+pub(crate) fn send_key(sc: u16, ext: bool, up: bool) -> Result<(), String> {
     let flags = KEY_SCAN | if ext { KEY_EXT } else { 0 } | if up { KEY_UP } else { 0 };
     send_inputs(&[NativeInput { input_type: INPUT_KEYBOARD, u: InputUnion { ki: KeybdInput { w_vk: 0, w_scan: sc, dw_flags: flags, time: 0, dw_extra_info: 0 } } }])
 }
@@ -543,6 +543,34 @@ fn send_inputs(inputs: &[NativeInput]) -> Result<(), String> {
     if sent == inputs.len() as u32 { Ok(()) } else { Err(format!("SendInput 失败（err={}）", unsafe { GetLastError() })) }
 }
 
+pub(crate) fn send_button(button: &str, up: bool) -> Result<(), String> {
+    let (down_flag, up_flag) = mouse_flags(button)?;
+    send_inputs(&[mouse_in(0, 0, 0, if up { up_flag } else { down_flag })])
+}
+
+pub(crate) enum WindowPointer { Move, Down(&'static str), Wheel(i32) }
+
+pub(crate) fn window_pointer(x: i32, y: i32, action: WindowPointer) -> Result<(), String> {
+    let (left, top, width, height) = get_bounds()?;
+    let (px, py) = (x.checked_sub(left).ok_or("横坐标超出虚拟桌面")?, y.checked_sub(top).ok_or("纵坐标超出虚拟桌面")?);
+    check_point(px, py, width, height)?;
+    let (nx, ny) = norm_coord(width, height, px, py);
+    match action {
+        WindowPointer::Move => send_inputs(&[mouse_in(nx, ny, 0, MOUSE_MOVE | MOUSE_ABS_DESK)]),
+        WindowPointer::Down(button) => {
+            let (down, _) = mouse_flags(button)?;
+            send_inputs(&[mouse_in(nx, ny, 0, MOUSE_MOVE | MOUSE_ABS_DESK | down)])
+        }
+        WindowPointer::Wheel(delta) if (-24..=24).contains(&delta) && delta != 0 =>
+            send_inputs(&[mouse_in(nx, ny, (delta * 120) as u32, MOUSE_MOVE | MOUSE_ABS_DESK | MOUSE_WHEEL)]),
+        WindowPointer::Wheel(_) => Err("滚轮格数必须是 -24 到 24 的非零整数".to_string()),
+    }
+}
+
+pub(crate) fn reply_data(id: String, data: String) -> Frame {
+    Frame::McpReply { id, ok: true, error: String::new(), width: 0, height: 0, source_width: 0,
+        source_height: 0, frame_seq: 0, captured_at_ms: now_ms(), data, window_binding: None }
+}
 pub fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }

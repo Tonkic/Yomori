@@ -9,11 +9,13 @@
 use crate::desktop::{self, CallParams};
 use crate::log::AgentLog;
 use crate::proto::{self, Frame};
+use crate::proto::WindowInput;
 use crate::runner::{Runner, RunnerConfig, StopFlag};
 use crate::secret;
 use crate::stats::StatsRecorder;
 use crate::task;
 use crate::window_capture::WindowFrames;
+use crate::window_input::{self, InputState};
 use crate::wts;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -63,6 +65,7 @@ struct Shared {
     /// 各建一个的话 Runner 写自己那个、补发读 `Shared` 那个，读到的永远是 None，
     /// 现象是"补发逻辑写了但从来不生效"，而两边都不报错。
     last_status: Arc<Mutex<Option<Frame>>>,
+    window_input: Mutex<InputState>,
 }
 
 pub fn run(config: SessionConfig, log: AgentLog) -> ! {
@@ -76,6 +79,20 @@ pub fn run(config: SessionConfig, log: AgentLog) -> ! {
         runner: Mutex::new(None),
         busy: AtomicBool::new(false),
         last_status: Arc::new(Mutex::new(None)),
+        window_input: Mutex::new(InputState::default()),
+    });
+    // Runs independently of the capture worker and keeps retrying cleanup across reconnects.
+    thread::spawn({
+        let shared = Arc::clone(&shared);
+        move || {
+            let mut was_pending = false;
+            loop {
+                thread::sleep(Duration::from_millis(100));
+                let pending = shared.window_input.lock().unwrap().tick().is_err();
+                if pending && !was_pending { shared.log.line("窗口输入未确认释放，继续尝试清理。"); }
+                was_pending = pending;
+            }
+        }
     });
 
     let mut delay_ms = RECONNECT_MIN_MS;
@@ -197,19 +214,48 @@ fn once(config: &SessionConfig, shared: &Arc<Shared>) -> Result<String, String> 
     }
 
     let mcp_abort = Arc::new(AtomicBool::new(false));
-    let (mcp_tx, mcp_rx) = mpsc::channel::<(CallParams, Option<String>)>();
+    let (mcp_tx, mcp_rx) = mpsc::channel::<McpWork>();
+    let mcp_closed = Arc::new(AtomicBool::new(false));
     let mcp_worker = thread::spawn({
         let tx_mcp = tx.clone();
         let abort_mcp = Arc::clone(&mcp_abort);
+        let closed = Arc::clone(&mcp_closed);
+        let owner = Arc::clone(shared);
         move || {
             let mut windows = WindowFrames::default();
-            while let Ok((call, process_exe)) = mcp_rx.recv() {
-                abort_mcp.store(false, Ordering::Relaxed);
+            let mut observed_epoch = None;
+            while let Ok(McpWork { call, process_exe, window_input, queued }) = mcp_rx.recv() {
+                abort_mcp.store(false, Ordering::Release);
+                if closed.load(Ordering::Acquire) { break; }
                 let reply = match call.op.as_str() {
                     "window_capabilities" => WindowFrames::capability(call.id),
-                    "observe_window" => windows.observe(call.id, process_exe.as_deref()),
-                    _ if process_exe.is_some() => desktop::fail_reply(&call.id, "窗口选择条件只用于窗口取帧"),
-                    _ => desktop::execute(call, &abort_mcp),
+                    "window_input_capabilities" => desktop::reply_data(call.id, window_input::CAPABILITY.to_string()),
+                    "observe_window" => {
+                        observed_epoch = Some(owner.window_input.lock().unwrap().epoch());
+                        windows.observe(call.id, process_exe.as_deref())
+                    }
+                    "window_input" => {
+                        let mut state = owner.window_input.lock().unwrap();
+                        let result = match (window_input, queued) {
+                            (Some(input), Some((epoch, received))) if !closed.load(Ordering::Acquire)
+                                && received.elapsed() < Duration::from_secs(2) =>
+                                state.execute(&windows, &input, &call, epoch, observed_epoch, owner.busy.load(Ordering::SeqCst)),
+                            _ => Err("窗口输入请求缺少参数、已断开或排队超时".to_string()),
+                        };
+                        match result {
+                            Ok(data) => desktop::reply_data(call.id, data),
+                            Err(error) => desktop::fail_reply(&call.id, error),
+                        }
+                    }
+                    _ => {
+                        let is_input = matches!(call.op.trim().to_ascii_lowercase().as_str(),
+                            "move" | "click" | "double_click" | "drag" | "wheel" | "key" | "key_press" | "type");
+                        if is_input && owner.window_input.lock().unwrap().blocks_legacy() {
+                            desktop::fail_reply(&call.id, "该会话的窗口输入被租约占用或尚未确认释放")
+                        } else {
+                            desktop::execute(call, &abort_mcp)
+                        }
+                    }
                 };
                 if tx_mcp.send(reply).is_err() {
                     break;
@@ -227,7 +273,9 @@ fn once(config: &SessionConfig, shared: &Arc<Shared>) -> Result<String, String> 
         config,
         Duration::from_secs(seconds),
     );
-    mcp_abort.store(true, Ordering::Relaxed);
+    mcp_closed.store(true, Ordering::Release);
+    mcp_abort.store(true, Ordering::Release);
+    if let Err(error) = shared.window_input.lock().unwrap().stop() { shared.log.line(&error); }
     crate::gpu_direct_capture::stop_publisher();
     drop(mcp_tx);
     let _ = mcp_worker.join();
@@ -326,10 +374,17 @@ fn writer_loop(mut socket: TcpStream, rx: Receiver<Frame>, log: Arc<AgentLog>) {
     }
 }
 
+struct McpWork {
+    call: CallParams,
+    process_exe: Option<String>,
+    window_input: Option<WindowInput>,
+    queued: Option<(u64, Instant)>,
+}
+
 fn read_loop<R: std::io::Read>(
     reader: &mut LineReader<R>,
     tx: &Sender<Frame>,
-    mcp_tx: &Sender<(CallParams, Option<String>)>,
+    mcp_tx: &Sender<McpWork>,
     mcp_abort: &Arc<AtomicBool>,
     shared: &Arc<Shared>,
     config: &SessionConfig,
@@ -364,6 +419,14 @@ fn read_loop<R: std::io::Read>(
             }
             Frame::Command { id, tasks, shutdown_after_done, shutdown_delay_seconds,
                 enable_timeout_screenshot, enable_log_error_screenshot, pre_wait_done_for_order, include_stats_runs, .. } => {
+                let mut input = shared.window_input.lock().unwrap();
+                if input.blocks_legacy() {
+                    if let Err(error) = input.stop() {
+                        shared.log.line(&error);
+                        let _ = tx.send(Frame::Ack { id, ok: false });
+                        continue;
+                    }
+                }
                 start_command(shared, tx, config, id, tasks,
                     shutdown_after_done, shutdown_delay_seconds,
                     enable_timeout_screenshot, enable_log_error_screenshot, pre_wait_done_for_order, include_stats_runs);
@@ -394,29 +457,26 @@ fn read_loop<R: std::io::Read>(
             Frame::McpCall {
                 id, op, x, y, end_x, end_y, width, height, max_width,
                 delta, scancode, extended, hold_ms, button, key, text,
-                process_exe,
+                process_exe, window_input,
             } => {
-                if matches!(op.trim().to_ascii_lowercase().as_str(), "abort" | "release_all") {
-                    mcp_abort.store(true, Ordering::Relaxed);
-                    desktop::release_all();
-                    let _ = tx.send(Frame::McpReply {
-                        id,
-                        ok: true,
-                        error: String::new(),
-                        width: 0,
-                        height: 0,
-                        source_width: 0,
-                        source_height: 0,
-                        frame_seq: 0,
-                        captured_at_ms: desktop::now_ms(),
-                        data: String::new(),
-                        window_binding: None,
+                let normalized = op.trim().to_ascii_lowercase();
+                if process_exe.is_some() && normalized != "observe_window"
+                    || window_input.is_some() && normalized != "window_input" {
+                    let _ = tx.send(desktop::fail_reply(&id, "窗口参数与操作不匹配"));
+                } else if matches!(normalized.as_str(), "abort" | "release_all" | "window_input_stop") {
+                    if normalized != "window_input_stop" { mcp_abort.store(true, Ordering::Release); }
+                    let released = shared.window_input.lock().unwrap().stop();
+                    if normalized != "window_input_stop" { desktop::release_all(); }
+                    let _ = tx.send(match released {
+                        Ok(()) => desktop::reply_data(id, String::new()),
+                        Err(error) => desktop::fail_reply(&id, error),
                     });
                 } else {
-                    let _ = mcp_tx.send((CallParams {
+                    let queued = (normalized == "window_input").then(|| (shared.window_input.lock().unwrap().epoch(), Instant::now()));
+                    let _ = mcp_tx.send(McpWork { call: CallParams {
                         id, op, x, y, end_x, end_y, width, height, max_width,
                         delta, scancode, extended, hold_ms, button, key, text,
-                    }, process_exe));
+                    }, process_exe, window_input, queued });
                 }
             }
             Frame::Bye { reason, .. } => return Ok(format!("主控结束会话：{reason}")),

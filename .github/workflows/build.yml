@@ -288,6 +288,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw '窗口 MCP 主控回归失败' }
           cargo test --manifest-path winui3/agent-rs/Cargo.toml --lib window_capture::tests
           if ($LASTEXITCODE -ne 0) { throw '窗口绑定代理回归失败' }
+          cargo test --manifest-path winui3/agent-rs/Cargo.toml --lib window_input::tests
+          if ($LASTEXITCODE -ne 0) { throw '窗口输入租约回归失败' }
           cargo test --manifest-path winui3/agent-rs/Cargo.toml --lib proto::tests::window_mcp_wire_contract
           if ($LASTEXITCODE -ne 0) { throw '窗口 MCP 协议回归失败' }
 

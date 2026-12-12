@@ -49,6 +49,15 @@ pub struct CandidateProcess {
 
 fn is_zero(value: &u64) -> bool { *value == 0 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WindowInput {
+    pub action: String,
+    pub binding: Option<String>,
+    pub frame_seq: Option<i64>,
+    pub lease_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Frame {
@@ -293,6 +302,8 @@ pub enum Frame {
         text: String,
         #[serde(rename = "processExe", default, skip_serializing_if = "Option::is_none")]
         process_exe: Option<String>,
+        #[serde(rename = "windowInput", default, skip_serializing_if = "Option::is_none")]
+        window_input: Option<WindowInput>,
     },
     McpReply {
         #[serde(default)]
@@ -401,5 +412,17 @@ mod tests {
         assert_eq!(value["processExe"].as_str(), Some("game.exe"));
         let window = r#"{"type":"mcp_reply","id":"c2","ok":true,"error":"","width":10,"height":10,"sourceWidth":10,"sourceHeight":10,"frameSeq":1,"capturedAtMs":10,"data":"png","windowBinding":"binding"}"#;
         assert_eq!(parse_line(window).unwrap().to_line().unwrap(), window);
+
+        let press = r#"{"type":"mcp_call","id":"c3","op":"window_input","key":"W","windowInput":{"action":"key_down","binding":"binding","frameSeq":7,"leaseId":"lease"}}"#;
+        let frame = parse_line(press).unwrap();
+        assert!(matches!(&frame, Frame::McpCall { window_input: Some(input), .. }
+            if input.action == "key_down" && input.frame_seq == Some(7)));
+        let value: Value = serde_json::from_str(&frame.to_line().unwrap()).unwrap();
+        assert_eq!(value["windowInput"]["leaseId"].as_str(), Some("lease"));
+        for op in ["key", "window_input_capabilities", "window_input_stop"] {
+            let call = format!(r#"{{"type":"mcp_call","id":"legacy-shape","op":"{op}"}}"#);
+            let value: Value = serde_json::from_str(&parse_line(&call).unwrap().to_line().unwrap()).unwrap();
+            assert!(value.get("windowInput").is_none());
+        }
     }
 }

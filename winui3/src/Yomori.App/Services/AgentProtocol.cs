@@ -8,6 +8,8 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading;
+using System.Threading.Tasks;
 using Yomori.Models;
 
 namespace Yomori.Services;
@@ -357,6 +359,14 @@ public sealed class ByeFrame : AgentFrame
     public string Reason { get; set; } = "";
 }
 
+public sealed class WindowInputFrame
+{
+    [JsonPropertyName("action")] public string Action { get; init; } = "";
+    [JsonPropertyName("binding")] public string? Binding { get; init; }
+    [JsonPropertyName("frameSeq")] public long? FrameSeq { get; init; }
+    [JsonPropertyName("leaseId")] public string? LeaseId { get; init; }
+}
+
 public sealed class McpCallFrame : AgentFrame
 {
     [JsonPropertyName("op")] public string Op { get; set; } = "";
@@ -375,6 +385,7 @@ public sealed class McpCallFrame : AgentFrame
     [JsonPropertyName("key")] public string Key { get; set; } = "";
     [JsonPropertyName("text")] public string Text { get; set; } = "";
     [JsonPropertyName("processExe")] public string? ProcessExe { get; set; }
+    [JsonPropertyName("windowInput")] public WindowInputFrame? WindowInput { get; set; }
 }
 
 public sealed class McpReplyFrame : AgentFrame
@@ -389,6 +400,8 @@ public sealed class McpReplyFrame : AgentFrame
     [JsonPropertyName("capturedAtMs")] public long CapturedAtMs { get; set; }
     [JsonPropertyName("data")] public string Data { get; set; } = "";
     [JsonPropertyName("windowBinding")] public string? WindowBinding { get; set; }
+    [JsonIgnore] internal bool DeliveryUncertain { get; init; }
+    [JsonIgnore] internal bool? CleanupConfirmed { get; init; }
 }
 
 public static class AgentProtocol
@@ -549,6 +562,7 @@ public static class AgentProtocol
                 fields["key"] = f.Key;
                 fields["text"] = f.Text;
                 if (f.ProcessExe is not null) fields["processExe"] = f.ProcessExe;
+                if (f.WindowInput is not null) fields["windowInput"] = f.WindowInput;
                 break;
             case McpReplyFrame f:
                 fields["ok"] = f.Ok;
@@ -676,17 +690,55 @@ public sealed class AgentFrameReader
 public sealed class AgentFrameWriter
 {
     private readonly Stream _stream;
-    private readonly object _gate = new();
+    private readonly SemaphoreSlim _gate = new(1, 1);
 
     public AgentFrameWriter(Stream stream) => _stream = stream;
 
     public void Write(AgentFrame frame)
     {
         var bytes = Encoding.UTF8.GetBytes(AgentProtocol.Serialize(frame) + "\n");
-        lock (_gate)
+        _gate.Wait();
+        try
         {
             _stream.Write(bytes, 0, bytes.Length);
             _stream.Flush();
         }
+        finally { _gate.Release(); }
+    }
+
+    internal async Task<bool> WriteAsync(AgentFrame frame, Func<bool> canSend, Action abort, CancellationToken cancellation)
+    {
+        var bytes = Encoding.UTF8.GetBytes(AgentProtocol.Serialize(frame) + "\n");
+        await _gate.WaitAsync(cancellation).ConfigureAwait(false);
+        try
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (!canSend()) return false;
+            try
+            {
+                await _stream.WriteAsync(bytes.AsMemory(), cancellation).ConfigureAwait(false);
+                await _stream.FlushAsync(cancellation).ConfigureAwait(false);
+                return true;
+            }
+            catch
+            {
+                // An interrupted write may have left half of a JSON line on this connection.
+                abort();
+                throw;
+            }
+        }
+        finally { _gate.Release(); }
+    }
+
+    internal void TryWrite(AgentFrame frame)
+    {
+        if (!_gate.Wait(0)) return;
+        try
+        {
+            var bytes = Encoding.UTF8.GetBytes(AgentProtocol.Serialize(frame) + "\n");
+            _stream.Write(bytes, 0, bytes.Length);
+            _stream.Flush();
+        }
+        finally { _gate.Release(); }
     }
 }

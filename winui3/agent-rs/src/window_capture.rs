@@ -3,6 +3,7 @@ use crate::{desktop, proc, proto, secret, wgc_capture, wts};
 use proto::Frame;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 const MAX_FRAME_PIXELS: i64 = 3840 * 2160;
 const CAPABILITY: &str = "window_capture_v1";
@@ -34,6 +35,8 @@ unsafe extern "system" {
     fn GetClientRect(hwnd: isize, rect: *mut Rect) -> i32;
     fn ClientToScreen(hwnd: isize, point: *mut Point) -> i32;
     fn IsWindowVisible(hwnd: isize) -> i32;
+    fn WindowFromPoint(point: Point) -> isize;
+    fn GetAncestor(hwnd: isize, flags: u32) -> isize;
     fn IsIconic(hwnd: isize) -> i32;
     fn SetThreadDpiAwarenessContext(context: isize) -> isize;
 }
@@ -169,6 +172,41 @@ impl Window {
     }
 }
 
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BoundWindow { window: Window, exe: String }
+
+impl BoundWindow {
+    pub(crate) fn verify(&self) -> Result<(), String> {
+        let _dpi = PhysicalPixels::enter()?;
+        if same_window(&self.window, &identify(&self.exe)?) { Ok(()) }
+        else { Err("目标窗口、进程或客户区已变化".to_string()) }
+    }
+
+    pub(crate) fn pointer(&self, x: i32, y: i32, action: desktop::WindowPointer) -> Result<(), String> {
+        let _dpi = PhysicalPixels::enter()?;
+        let (px, py) = self.check_point(x, y)?;
+        desktop::window_pointer(px, py, action)
+
+    }
+
+    fn check_point(&self, x: i32, y: i32) -> Result<(i32, i32), String> {
+        let rect = self.window.client;
+        let px = rect.left.checked_add(x).filter(|v| x >= 0 && *v < rect.right).ok_or("横坐标超出客户区")?;
+        let py = rect.top.checked_add(y).filter(|v| y >= 0 && *v < rect.bottom).ok_or("纵坐标超出客户区")?;
+        let hit = unsafe { WindowFromPoint(Point { x: px, y: py }) };
+        if hit == 0 || unsafe { GetAncestor(hit, 2) } != self.window.hwnd
+            || unsafe { GetForegroundWindow() } != self.window.hwnd {
+            return Err("目标坐标已被遮挡或窗口不在前台".to_string());
+        }
+        Ok((px, py))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        Self { window: tests::window(), exe: "game.exe".into() }
+    }
+}
 fn validate_exe(exe: &str) -> bool {
     (5..=255).contains(&exe.encode_utf16().count()) && exe == exe.trim()
         && exe.get(exe.len().saturating_sub(4)..).is_some_and(|suffix| suffix.eq_ignore_ascii_case(".exe"))
@@ -179,6 +217,7 @@ fn validate_exe(exe: &str) -> bool {
 pub(crate) struct WindowFrames {
     last: Option<(Window, String)>,
     sequence: i64,
+    latest_input: Option<(BoundWindow, Instant)>,
 }
 
 impl WindowFrames {
@@ -189,21 +228,35 @@ impl WindowFrames {
     }
 
     pub(crate) fn observe(&mut self, id: String, exe: Option<&str>) -> Frame {
-        let result = exe.filter(|exe| validate_exe(exe)).ok_or_else(|| "需提供确切 .exe 文件名，不接受文件路径".to_string())
-            .and_then(Self::capture);
+        let began = Instant::now();
+        let result = (|| {
+            let exe = exe.filter(|exe| validate_exe(exe)).ok_or_else(|| "需提供确切 .exe 文件名，不接受文件路径".to_string())?;
+            Self::capture(exe).map(|(window, width, height, time, png)| (BoundWindow { window, exe: exe.to_ascii_lowercase() }, width, height, time, png))
+        })();
         match result {
-            Ok((window, width, height, time, png)) => {
-                let (binding, frame_seq) = self.record(window);
+            Ok((target, width, height, time, png)) => {
+                let (binding, frame_seq) = self.record(target.window.clone());
+                self.latest_input = Some((target, began));
                 Frame::McpReply { id, ok: true, error: String::new(), width, height,
                     source_width: width, source_height: height, frame_seq, captured_at_ms: time,
                     data: secret::base64_encode(&png), window_binding: Some(binding) }
             }
             Err(error) => {
                 self.last = None;
+                self.latest_input = None;
                 desktop::fail_reply(&id, error)
             }
         }
     }
+
+    pub(crate) fn for_input(&self, binding: Option<&str>, sequence: Option<i64>) -> Result<&BoundWindow, String> {
+        let (_, current_binding) = self.last.as_ref().ok_or("没有可用窗口帧")?;
+        let (target, began) = self.latest_input.as_ref().ok_or("没有可用窗口帧")?;
+        if binding != Some(current_binding.as_str()) || sequence != Some(self.sequence) || began.elapsed() >= Duration::from_secs(5) {
+            return Err("窗口绑定不匹配、不是最新帧或帧已过期".to_string());
+        }
+        Ok(target)
+}
 
     fn capture(exe: &str) -> Result<(Window, i32, i32, i64, Vec<u8>), String> {
         let _dpi = PhysicalPixels::enter()?;
@@ -241,7 +294,7 @@ fn same_window(before: &Window, after: &Window) -> bool { before == after }
 mod tests {
     use super::*;
 
-    fn window() -> Window {
+    pub(super) fn window() -> Window {
         Window { hwnd: 1, pid: 2, tid: 3, started_at: 4, session: 5,
             client: Rect { left: -199, top: 20, right: -99, bottom: 80 },
             frame: Rect { left: -200, top: 10, right: -98, bottom: 81 } }
@@ -279,5 +332,18 @@ mod tests {
         let (new_binding, new_seq) = WindowFrames::default().record(window());
         assert_ne!(new_binding, binding);
         assert_eq!(new_seq, 1);
+    }
+
+    #[test]
+    fn input_requires_latest_unexpired_frame_on_this_connection() {
+        let mut frames = WindowFrames::default();
+        let (binding, seq) = frames.record(window());
+        frames.latest_input = Some((BoundWindow::fixture(), Instant::now()));
+        assert!(frames.for_input(Some(&binding), Some(seq)).is_ok());
+        assert!(frames.for_input(Some("wrong"), Some(seq)).is_err());
+        assert!(frames.for_input(Some(&binding), Some(seq - 1)).is_err());
+        assert!(WindowFrames::default().for_input(Some(&binding), Some(seq)).is_err());
+        frames.latest_input.as_mut().unwrap().1 = Instant::now() - Duration::from_secs(6);
+        assert!(frames.for_input(Some(&binding), Some(seq)).is_err());
     }
 }
