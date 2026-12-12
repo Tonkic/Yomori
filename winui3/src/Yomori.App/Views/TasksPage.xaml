@@ -81,7 +81,7 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <yc:ScriptProjectIcon Grid.RowSpan="2" Width="36" Height="36" VerticalAlignment="Center" Source="{x:Bind Icon}" />
+                    <yc:ScriptProjectIcon Grid.RowSpan="2" Width="36" Height="36" VerticalAlignment="Center" ProjectId="{x:Bind Project.Id}" />
                     <TextBlock Grid.Column="1" Text="{x:Bind Name}" VerticalAlignment="Center"
                                FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                     <ItemsControl Grid.Column="2" VerticalAlignment="Center" ItemsSource="{x:Bind Badges}">
@@ -450,7 +450,9 @@
                                             </Grid.ColumnDefinitions>
                                             <yc:ScriptProjectIcon Width="26" Height="26" VerticalAlignment="Center"
                                                                   Visibility="{x:Bind helpers:XamlHelpers.ToVisibility(IsScriptTask), Mode=OneWay}"
-                                                                  Source="{x:Bind yc:ScriptProjectIcons.ForQueue(ScriptProjectId, Name, ScriptPath), Mode=OneWay}" />
+                                                                  ProjectId="{x:Bind ScriptProjectId, Mode=OneWay}"
+                                                                  TaskName="{x:Bind Name, Mode=OneWay}"
+                                                                  ScriptPath="{x:Bind ScriptPath, Mode=OneWay}" />
                                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
                                                 <Grid ColumnSpacing="6">
                                                     <Grid.ColumnDefinitions>
@@ -894,11 +896,14 @@
                                           HorizontalAlignment="Stretch"
                                           DisplayMemberPath="Value" SelectedValuePath="Key"
                                           SelectionChanged="OnWaitModeChanged" />
-                                <TextBox Header="等待关键词 / 进程名" Text="{Binding WaitProcessName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
+                                <TextBox x:Name="WaitKeywordBox" Header="等待关键词 / 进程名" Text="{Binding WaitProcessName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
                                     <ToolTipService.ToolTip>
                                         <ToolTip Content="旧版兼容字段：按进程名 / 窗口标题 / 命令行关键词判断；仅在上选“等目标进程 / 目标窗口 / 命令行匹配进程”时生效。" />
                                     </ToolTipService.ToolTip>
                                 </TextBox>
+                                <TextBlock x:Name="OkWindowHint" Text="监控本次启动的 OK 脚本主窗口（进程关键词 ok）"
+                                           Visibility="Collapsed" FontSize="12" TextWrapping="Wrap"
+                                           Foreground="{ThemeResource YomoriTextSecondaryBrush}" />
                                 <StackPanel Spacing="4">
                                     <ToggleSwitch Header="脚本退出后关闭游戏"
                                                   IsOn="{Binding CloseGameOnScriptExit, Mode=TwoWay}"

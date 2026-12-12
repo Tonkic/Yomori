@@ -164,8 +164,15 @@ pub struct RunnerConfig {
     pub shutdown_delay_seconds: i32,
     pub enable_timeout_screenshot: bool,
     pub enable_log_error_screenshot: bool,
+    pub enable_model_log_error_screenshot: bool,
     pub pre_wait_done_for_order: i32,
     pub include_stats_runs: bool,
+}
+
+impl RunnerConfig {
+    fn log_error_screenshot_enabled(&self) -> bool {
+        self.enable_log_error_screenshot || self.enable_model_log_error_screenshot
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -386,7 +393,8 @@ impl Runner {
             follow_tail: task.external_log_follow_tail,
             recursive: task.external_log_recursive,
             keywords: task.external_log_keywords.clone(),
-            track_capture_baseline: self.config.enable_log_error_screenshot,
+            track_capture_baseline: self.config.log_error_screenshot_enabled(),
+            detect_raw_errors: self.config.enable_log_error_screenshot && !self.config.enable_model_log_error_screenshot,
         };
 
         let token = self.tail_token.fetch_add(1, Ordering::Relaxed) + 1;
@@ -401,7 +409,7 @@ impl Runner {
                 started: Instant::now(),
                 warned: false,
                 screenshot_pid: None,
-                awaiting_process: self.config.enable_log_error_screenshot && !task.is_wait(),
+                awaiting_process: self.config.log_error_screenshot_enabled() && !task.is_wait(),
                 screenshot_worker: None,
                 last_log_error: None,
             });
@@ -508,7 +516,7 @@ impl Runner {
     }
 
     pub fn request_log_error_shot(self: &Arc<Self>, id: &str, token: u64, name: String, capture_id: String) {
-        if id != self.config.command_id || !self.config.enable_log_error_screenshot || self.stop.is_stopped() ||
+        if id != self.config.command_id || !self.config.log_error_screenshot_enabled() || self.stop.is_stopped() ||
             capture_id.len() != 12 || !capture_id.bytes().all(|byte| byte.is_ascii_hexdigit()) { return; }
         self.queue_log_error_shot(token, name, capture_id);
     }
@@ -1009,6 +1017,7 @@ impl Runner {
         }
 
         let monitor_spec = monitor::build(task);
+        let monitor_ok_window = task.uses_ok_window_monitor();
         let fire_and_continue = wait_mode::normalize(&task.wait_mode) == wait_mode::FIRE_AND_CONTINUE;
 
         if fire_and_continue {
@@ -1062,8 +1071,39 @@ impl Runner {
             .map(|path| path.to_string_lossy().to_string())
             .unwrap_or_default();
 
+        let worker_path = PathBuf::from(&working_directory).join(r"data\apps\ok-ap\python\pythonw.exe");
+        let launch_ok_ap = (monitor_spec.is_direct() || monitor_ok_window) && !fire_and_continue
+            && std::path::Path::new(&script_path).file_name().and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case("ok-ap.cmd"))
+            && (task.script_project_id.as_deref().is_some_and(|id| id.eq_ignore_ascii_case("okap")) || worker_path.is_file());
+        let track_ok_ap = launch_ok_ap && !monitor_ok_window;
+        if launch_ok_ap {
+            let main_script = PathBuf::from(&working_directory).join(r"data\apps\ok-ap\working\main.py");
+            if !worker_path.is_file() || !main_script.is_file() {
+                let message = format!("任务「{name}」无法确认 ok-ap 便携版的运行环境，请完整解压并重新绑定 ok-ap.cmd。");
+                self.log(&message);
+                self.mark_task_error(&message);
+                self.raise_task_completed(&name, index, total, 0, &message, true);
+                return RunOutcome::Continue;
+            }
+        }
+        let worker_session = if launch_ok_ap || monitor_ok_window {
+            let Some(session) = crate::wts::current_session_id() else {
+                let message = format!("任务「{name}」无法确认 OK 脚本的执行会话，已跳过。");
+                self.log(&message);
+                self.mark_task_error(&message);
+                self.raise_task_completed(&name, index, total, 0, &message, true);
+                return RunOutcome::Continue;
+            };
+            Some(session)
+        } else { None };
+
         if let Some(tracker) = game_tracker.as_deref_mut() { tracker.mark_launch(); }
-        let owner = match proc::start_process(&file_name, &arguments, &working_directory) {
+        let launched_at = if launch_ok_ap || monitor_ok_window { proc::file_time_now() } else { 0 };
+        let start = if launch_ok_ap && crate::integrity::is_elevated() != Some(true) {
+            proc::start_elevated(&file_name, &arguments, &working_directory)
+        } else { proc::start_process(&file_name, &arguments, &working_directory) };
+        let owner = match start {
             Ok(owner) => owner,
             Err(error) => {
                 let message = match &error {
@@ -1083,13 +1123,15 @@ impl Runner {
             }
         };
 
-        let pid = owner.pid();
-        if let Some(tracker) = game_tracker.as_deref_mut() { tracker.begin(pid); }
+        let mut pid = owner.pid();
+        if !track_ok_ap {
+            if let Some(tracker) = game_tracker.as_deref_mut() { tracker.begin(pid); }
+        }
         started();
         self.log.trace("script_spawn", &self.config.command_id, index, i64::from(pid), 0);
         let process_names = process_names_for(task, &script_path);
         self.track(owner, pid, process_names.clone(), &name);
-        if self.config.enable_log_error_screenshot {
+        if self.config.log_error_screenshot_enabled() {
             self.set_log_shot_process(log_token, Some(pid));
         }
 
@@ -1100,7 +1142,36 @@ impl Runner {
 
         let started = self.stop.active_time();
 
-        if !self.confirm_launch_success(task, pid, index, &name, started, &monitor_spec, game_tracker.as_deref_mut()) {
+        let confirmed = if let Some(session) = worker_session.filter(|_| track_ok_ap) {
+            self.log(&format!("任务「{name}」正在等待 ok-ap 便携版启动工作进程。"));
+            let mut found = false;
+            while self.stop.elapsed(started).as_secs_f64() < LAUNCH_RELAY_GRACE_SECONDS {
+                if self.stop.is_stopped() { break; }
+                if let Some(worker) = proc::find_started_child(pid, &worker_path, launched_at, session) {
+                    let worker_pid = worker.pid();
+                    self.track(worker, worker_pid, process_names.clone(), &name);
+                    if self.config.log_error_screenshot_enabled() { self.set_log_shot_process(log_token, Some(worker_pid)); }
+                    self.untrack(pid);
+                    pid = worker_pid;
+                    if let Some(tracker) = game_tracker.as_deref_mut() { tracker.begin(pid); }
+                    self.log(&format!("任务「{name}」已接续跟踪 ok-ap 工作进程，PID：{pid}。"));
+                    found = true;
+                    break;
+                }
+                if self.stop.wait(Duration::from_millis(100)) { break; }
+            }
+            if !found && !self.stop.is_stopped() {
+                self.terminate_tracked_tree(pid, "ok-ap 启动失败");
+                let message = format!("任务「{name}」未检测到本次启动的 ok-ap 工作进程，请检查完整解压、管理员权限及本次启动日志。");
+                self.log(&message);
+                self.mark_task_error(&message);
+            }
+            found
+        } else {
+            // OK 的直接进程可以在更新交接时先退出，主循环仍需等待本轮脚本窗口。
+            monitor_ok_window || self.confirm_launch_success(task, pid, index, &name, started, &monitor_spec, game_tracker.as_deref_mut())
+        };
+        if !confirmed {
             if self.stop.is_stopped() {
                 // 是我们主动放弃等待，不是进程自己退了：既不解除登记、也不记异常，
                 // 登记信息留给统一收尾去清（提权接力起来的新实例也在范围内）。
@@ -1131,7 +1202,7 @@ impl Runner {
 
         let mut last_emit_second = -1;
         let mut monitor_seen = false;
-        let mut monitor_wait_logged = false;
+        let mut launcher_exited_at: Option<f64> = None;
         let mut monitor_absent_since: Option<f64> = None;
         let mut last_sweep = self.stop.elapsed(started);
 
@@ -1157,7 +1228,23 @@ impl Runner {
                 monitor::MonitorKind::Window
                 | monitor::MonitorKind::Process
                 | monitor::MonitorKind::Cmdline => {
-                    let hit = monitor_spec.present();
+                    let hit = if monitor_ok_window {
+                        worker_session.and_then(|session| monitor::find_ok_script_window(&script_path, launched_at, session))
+                            .map(|(owner, title)| {
+                                let window_pid = owner.pid();
+                                if exit_code.is_some() && window_pid != pid {
+                                    self.track(owner, window_pid, process_names.clone(), &name);
+                                    self.untrack(pid);
+                                    pid = window_pid;
+                                    if self.config.log_error_screenshot_enabled() {
+                                        self.set_log_shot_process(log_token, Some(window_pid));
+                                    }
+                                }
+                                format!("{title}，PID {window_pid}")
+                            })
+                    } else {
+                        monitor_spec.present()
+                    };
                     let label = monitor_spec.label;
 
                     match hit {
@@ -1166,7 +1253,7 @@ impl Runner {
                             if !monitor_seen {
                                 monitor_seen = true;
                                 self.log(&format!("检测到{label}「{keyword}」，现在开始等待它消失。"));
-                                self.learn_monitor_image_names(task);
+                                if !monitor_ok_window { self.learn_monitor_image_names(task); }
                             }
                         }
                         None if monitor_seen => {
@@ -1184,15 +1271,23 @@ impl Runner {
                         }
                         None => {
                             if exit_code.is_some() {
-                                if !monitor_wait_logged {
-                                    monitor_wait_logged = true;
+                                if launcher_exited_at.is_none() {
+                                    launcher_exited_at = Some(now);
                                     self.log(&format!(
                                         "直接启动进程已结束，仍在等待{label}出现：{}。",
                                         monitor_spec.keywords.join(", ")));
                                 }
 
-                                if now >= MONITOR_DETECT_DEADLINE_SECONDS {
+                                let detection_elapsed = if monitor_ok_window { now - launcher_exited_at.unwrap_or(now) } else { now };
+                                if detection_elapsed >= MONITOR_DETECT_DEADLINE_SECONDS &&
+                                    (!monitor_ok_window || timeout_seconds <= 0 || now < f64::from(timeout_seconds)) {
                                     let keywords = monitor_spec.keywords.join(", ");
+                                    if monitor_ok_window {
+                                        let message = format!("启动失败：直接进程退出后 {} 秒内未检测到本轮{label}「{keywords}」",
+                                            MONITOR_DETECT_DEADLINE_SECONDS as i32);
+                                        self.mark_task_error(&message);
+                                        return self.finish_task_with_log(task, pid, &name, index, total, started, &message, true);
+                                    }
                                     let message = format!(
                                         "直接进程已结束，{} 秒内未检测到{label}「{keywords}」，按提醒处理：可能是配置不匹配",
                                         MONITOR_DETECT_DEADLINE_SECONDS as i32);
@@ -1214,6 +1309,11 @@ impl Runner {
                             }
                         }
                         self.log.trace("script_exit", &self.config.command_id, index, i64::from(code), self.stop.elapsed(started).as_millis() as u64);
+                        if track_ok_ap && code != 0 {
+                            let message = format!("ok-ap 工作进程异常退出，退出码：{code}");
+                            self.mark_task_error(&message);
+                            return self.finish_task_with_log(task, pid, &name, index, total, started, &message, true);
+                        }
                         return self.finish_task_with_log(
                             task, pid, &name, index, total, started,
                             &format!("正常结束，退出码：{code}"), false);
@@ -2078,7 +2178,7 @@ fn expand_path(text: &str) -> Option<String> {
 
 /// 脚本 → (可执行文件, 参数)。
 ///
-/// `.bat` / `.cmd` 必须经 `cmd /d /c`，`.py` 走 `python`：直接 CreateProcess 一个
+/// `.bat` / `.cmd` 必须经 `cmd /d /s /c`，`.py` 走 `python`：直接 CreateProcess 一个
 /// 批处理会以 ERROR_BAD_EXE_FORMAT 失败，而错误信息完全看不出是"该用 cmd 起"。
 fn start_subtask(step: &task::SubtaskSpec) -> Result<ProcessOwner, String> {
     if step.kind == "script" {
@@ -2132,9 +2232,10 @@ fn build_command(script_path: &str, use_args: bool, args: &str) -> Result<(Strin
 
     match extension.as_str() {
         "bat" | "cmd" => {
-            let mut parts = vec!["/d".to_string(), "/c".to_string(), script_path.to_string()];
-            parts.extend(extra);
-            Ok(("cmd.exe".to_string(), quote_join(&parts)))
+            let tail = quote_join(&extra);
+            let payload = if tail.is_empty() { format!("\"{script_path}\"") }
+                else { format!("\"{script_path}\" {tail}") };
+            Ok(("cmd.exe".to_string(), format!("/d /s /c \"{payload}\"")))
         }
         "py" => {
             let python = std::env::var("AUTO_DAILY_PYTHON").unwrap_or_else(|_| "python".to_string());
@@ -2400,14 +2501,14 @@ mod tests {
 
     #[test]
     fn build_command_routes_by_extension() {
-        // 无空格的参数不加引号 —— 与 C# `CommandLine.QuoteJoin` 同口径，只在必要时才包。
+        // /s 消费最外层引号，保留脚本路径和参数各自的引号。
         let (file, args) = build_command(r"C:\a\b.bat", true, "--x 1").unwrap();
         assert_eq!(file, "cmd.exe");
-        assert_eq!(args, r"/d /c C:\a\b.bat --x 1");
+        assert_eq!(args, r#"/d /s /c ""C:\a\b.bat" --x 1""#);
 
         // 带空格的路径必须包起来，否则 CreateProcess 会把它拆成两段
         let (_, args) = build_command(r"C:\a b\c.bat", false, "").unwrap();
-        assert_eq!(args, r#"/d /c "C:\a b\c.bat""#);
+        assert_eq!(args, r#"/d /s /c ""C:\a b\c.bat"""#);
 
         let (file, args) = build_command(r"C:\a\b.exe", true, "").unwrap();
         assert_eq!(file, r"C:\a\b.exe");

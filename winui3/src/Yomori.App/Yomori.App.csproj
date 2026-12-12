@@ -40,6 +40,7 @@
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.4654" />
     <PackageReference Include="CommunityToolkit.WinUI.Controls.Segmented" Version="8.2.251219" />
+    <PackageReference Include="Markdig" Version="1.6.0" />
     <!-- 仅用于超时现场截图（全屏抓图） -->
     <PackageReference Include="System.Drawing.Common" Version="8.0.0" />
     <!-- .NET 8 默认不含 GBK(936) 等代码页编码，读 netsh / cmdkey 等原生工具的 GBK 输出要靠它提供的 CodePagesEncodingProvider -->
@@ -57,13 +58,22 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </None>
+    <None Include="..\..\..\script-adaptations\icons\azurassistant.png" Link="Assets\ScriptIcons\azurassistant.png"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
-  <!-- 第三方组件清单（「设置 → 关于 → 开源许可」的数据源）。
-       ⚠️ 这份 JSON 是**单一数据源**：打包脚本 tools/gen_third_party_notices.py 读同一个文件
-          生成 THIRD-PARTY-NOTICES.txt。改依赖只改它，别在 C# 或脚本里另抄一份清单。
-       ⚠️ LogicalName 被 Services/ThirdPartyNotices.cs 硬引用（ResourceName 常量），
-          改名必须两边一起改，否则界面会静默显示"清单读取失败"。 -->
+  <!-- 构建工作流先验证此组件清单。运行时以程序集内的摘要校验部署源。 -->
+  <ItemGroup>
+    <EmbeddedResource Include="$(RdpWrapperPackageDir)/manifest.json"
+                      Condition="'$(RdpWrapperPackageDir)' != ''"
+                      LogicalName="Yomori.RdpWrapper.manifest.json" />
+    <Content Include="$(RdpWrapperPackageDir)/rdpwrap.dll;$(RdpWrapperPackageDir)/rdpwrap.ini;$(RdpWrapperPackageDir)/LICENSE.txt;$(RdpWrapperPackageDir)/manifest.json"
+             Condition="'$(RdpWrapperPackageDir)' != ''"
+             Link="rdp-wrapper/%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- 与打包脚本共用第三方许可清单。LogicalName 由 Services/ThirdPartyNotices.cs 引用。 -->
   <ItemGroup>
     <EmbeddedResource Include="..\..\third_party\components.json"
                       Link="ThirdParty\components.json"
@@ -73,11 +83,12 @@
   <!-- 启动方式预设库（任务页「启动命令 / 参数」下拉的数据源）。
        ⚠️ LogicalName 被 Services/LaunchPresetStore.cs 的 ResourceName 常量硬引用 ——
           改名必须两边一起改，否则会静默退化成空库（界面表现为"什么都没识别出来"）。
-       数据由 tools 脚本 _tools/gen_launch_presets.py 生成，来源是
-       Mirror酱自动化项目命令行启动能力.xlsx 的调查结果。 -->
+       离线基线由仓库的 script-adaptations/build.py 生成。 -->
   <ItemGroup>
     <EmbeddedResource Include="Presets\launch_presets.json"
                       LogicalName="Yomori.Presets.launch_presets.json" />
+    <AssemblyMetadata Include="YomoriAdaptationPublicKey" Value="$(YomoriAdaptationPublicKey)"
+                      Condition="'$(YomoriAdaptationPublicKey)' != ''" />
   </ItemGroup>
 
   <!-- GUI 标注点 → 屏幕坐标的纯函数：与 tools\GuiReplay.ps1 的 Add-Type、冒烟共用同一份实现。

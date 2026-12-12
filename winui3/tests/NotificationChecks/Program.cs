@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using Markdig.Extensions.Tables;
+using Markdig.Syntax;
+using Markdig.Syntax.Inlines;
 using Yomori.Models;
 using Yomori.Services;
 
@@ -15,6 +18,9 @@ var tests = new (string Name, Action Run)[]
 {
     ("rapid mutations coalesce into one background write", TestRapidMutationsCoalesce),
     ("explicit flush, 50-item bound, clear and reset semantics", TestExplicitFlushAndLifecycle),
+    ("full release notes survive refresh and persistence", TestUpdateDetails),
+    ("release notes parse tables, formatting and links", TestReleaseNotesMarkdown),
+    ("download progress starts indeterminate, shows a percentage, and clears", TestDownloadProgress),
     ("corrupt file remains tolerant and next flush repairs it", TestCorruptFileTolerance),
     ("process exit flushes a still-pending snapshot", TestProcessExitFlush),
 };
@@ -41,6 +47,67 @@ foreach (var failure in failures)
 }
 
 return failures.Count == 0 ? 0 : 1;
+
+static void TestReleaseNotesMarkdown()
+{
+    const string notes = """
+        ## 本次编译的归档
+
+        这是第 **230** 次构建，*测试版*，~~旧说明~~。
+
+        | 项 | 值 |
+        |---|---|
+        | 版本 | `2.6.2-dev.230` |
+        | 构建 | [run #230](https://github.com/AITNR/Yomori/actions/runs/48926682766) |
+
+        ### 本次提交
+
+        ```
+        fix(scripts): import WinUI automation peers namespace
+        ```
+
+        - 外层列表
+          - 内层列表
+
+        3. 安装前先关闭程序
+
+        > 请阅读说明
+
+        ---
+
+        <b>这里按文字显示</b>
+
+        ![截图](https://example.com/image.png)
+        """;
+
+    var document = ReleaseNotesMarkdown.Parse(notes);
+    Equal(2, document.Descendants<HeadingBlock>().Count(), "headings stay in document order");
+    var table = document.Descendants<Table>().Single();
+    Equal(2, ReleaseNotesMarkdown.GetTableColumnCount(table), "a trailing pipe adds no extra display column");
+    Equal(3, table.Count, "header and both table rows are preserved");
+    Assert(((TableRow)table[0]).IsHeader, "the first row is the table header");
+    Equal("2.6.2-dev.230", document.Descendants<CodeInline>().Single().Content, "inline code excludes backticks");
+    Equal(3, document.Descendants<EmphasisInline>().Count(), "bold, italic and strikethrough are parsed");
+    Assert(document.Descendants<FencedCodeBlock>().Single().Lines.ToString().StartsWith("fix(scripts):"),
+        "fenced code keeps the commit message without delimiters");
+    Equal(3, document.Descendants<ListBlock>().Count(), "both nested and numbered lists are retained");
+    Assert(document.Descendants<QuoteBlock>().Any() && document.Descendants<ThematicBreakBlock>().Any(),
+        "quotes and thematic breaks stay distinct");
+    Assert(!document.Descendants<HtmlBlock>().Any() && !document.Descendants<HtmlInline>().Any(),
+        "remote HTML remains literal text");
+    var links = document.Descendants<LinkInline>().ToList();
+    Assert(links.Any(link => link.IsImage), "image alt text can be read from the syntax tree");
+    Equal("github.com", ReleaseNotesMarkdown.GetWebLink(links.Single(link => !link.IsImage).Url)!.Host,
+        "release link keeps its validated web address");
+
+    foreach (var invalid in new[] { "file:///C:/Windows", "javascript:alert(1)", "mailto:person@example.com", "relative.md", "https://" })
+    {
+        Assert(ReleaseNotesMarkdown.GetWebLink(invalid) is null, $"reject non-web or invalid address {invalid}");
+    }
+
+    Assert(!ReleaseNotesMarkdown.Parse("| 项 | 值 |\n没有表格分隔线").Descendants<Table>().Any(),
+        "a malformed table remains readable as text");
+}
 
 static void TestRapidMutationsCoalesce()
 {
@@ -145,6 +212,70 @@ static void TestCorruptFileTolerance()
         TimeSpan.FromSeconds(2),
         "next explicit flush replaces corrupt content");
     center.ResetOnStartup();
+}
+
+static void TestDownloadProgress()
+{
+    var item = new AppNotification();
+    var changes = new HashSet<string?>();
+    item.PropertyChanged += (_, args) => changes.Add(args.PropertyName);
+
+    Assert(!item.HasProgress && item.ProgressOpacity == 0, "progress starts hidden");
+    item.Progress = AppNotification.IndeterminateProgress;
+    Assert(item.HasProgress && item.IsProgressIndeterminate && item.ProgressOpacity == 1,
+        "waiting for a percentage still shows an active bar");
+    Assert(item.ProgressValue == 0 && changes.Contains(nameof(AppNotification.HasProgress))
+        && changes.Contains(nameof(AppNotification.IsProgressIndeterminate)), "views receive the initial state");
+
+    changes.Clear();
+    item.Progress = 37;
+    Assert(item.HasProgress && !item.IsProgressIndeterminate && item.ProgressValue == 37,
+        "the bar displays a real percentage when available");
+    Assert(changes.Contains(nameof(AppNotification.ProgressValue)), "list bindings receive the percentage");
+
+    item.Progress = AppNotification.IndeterminateProgress;
+    Assert(item.IsProgressIndeterminate && item.ProgressValue == 0, "switching download sources clears the old percentage");
+    item.Progress = AppNotification.NoProgress;
+    Assert(!item.HasProgress && !item.IsProgressIndeterminate && item.ProgressOpacity == 0, "completion hides the progress bar");
+}
+
+static void TestUpdateDetails()
+{
+    using var temp = new TempDirectory();
+    var path = Path.Combine(temp.Path, "notifications.json");
+    var center = new NotificationCenter(path, TimeSpan.FromMinutes(1));
+    var oldItem = center.Add("旧通知", "兼容旧正文", AppNotificationKinds.Info);
+    var notes = "### 更新内容\n" + string.Join("\n", Enumerable.Range(1, 30)
+        .Select(number => $"- 第 {number} 条更新说明及详细内容"));
+    Assert(notes.Length > 320, "the fixture exceeds the preview budget");
+
+    var details = new UpdateNotificationDetails("2.0.0", "2.1.0", "stable", null, notes,
+        "https://example.org/releases/2.1.0", "https://example.org/yomori-setup.exe");
+    var item = center.UpsertUpdate("列表摘要", details);
+    center.MarkRead(item);
+    item.Progress = 33;
+    item.DownloadStatus = "正在下载 33%";
+
+    var refreshed = details with { Notes = notes + "\n最后一条补充说明" };
+    Assert(ReferenceEquals(item, center.UpsertUpdate("更新后的摘要", refreshed)), "refresh keeps the live row");
+    Assert(item.IsRead && item.Progress == 33, "refresh keeps read state and in-flight progress");
+    Equal("正在下载 33%", item.Preview, "the preview shows download status while retaining the notes");
+    center.UpsertUpdate("测试版摘要", details with { Channel = "beta" });
+    Equal(3, center.Items.Count, "the same version in a different channel uses a separate row");
+
+    center.MarkUnread(item);
+    Assert(!item.IsRead, "completion can bring an already read notice to attention again");
+    center.MarkRead(item);
+    center.Flush();
+
+    var reopened = new NotificationCenter(path, TimeSpan.FromMinutes(1));
+    reopened.Load();
+    var saved = reopened.Items.Single(row => row.Id == item.Id);
+    Equal(refreshed.Notes, saved.Update!.Notes, "saved details contain the entire release body");
+    Equal("更新后的摘要", saved.Body, "saved list summary stays separate");
+    Assert(saved.IsRead && !saved.HasProgress, "only the durable state is loaded");
+    var legacy = reopened.Items.Single(row => row.Id == oldItem.Id);
+    Assert(legacy.Update is null && legacy.Body == oldItem.Body, "older rows still have a readable body");
 }
 
 static void TestProcessExitFlush()

@@ -16,8 +16,9 @@ namespace Yomori.Services;
 /// </summary>
 public sealed class ExternalLogTail : IDisposable
 {
-    private sealed class Cursor
+    private sealed class Cursor(string path)
     {
+        public string FileName { get; } = Path.GetFileName(path);
         public long Offset;
         public long Creation;
         public long ErrorBaseline;
@@ -49,6 +50,7 @@ public sealed class ExternalLogTail : IDisposable
     private readonly string _encodingMode;
     private readonly Dictionary<string, Cursor> _files = new(StringComparer.OrdinalIgnoreCase);
     private readonly long _errorWatchStart;
+    private readonly bool _captureModelErrors;
     internal string RawErrorCaptureId { get; private set; } = string.Empty;
     internal string? ModelTaskName { get; init; }
     private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
@@ -99,8 +101,10 @@ public sealed class ExternalLogTail : IDisposable
     /// </param>
     public ExternalLogTail(string path, string? pattern, string? encodingName, bool followTail,
         string? baseDirectory = null, bool recursive = false, string? view = null,
-        ExternalLogAdapterHint? adapterHint = null, bool trackCaptureBaseline = false, bool analyzePanel = false)
+        ExternalLogAdapterHint? adapterHint = null, bool trackCaptureBaseline = false, bool analyzePanel = false,
+        IReadOnlyList<LogDisplayRule>? displayRules = null, bool captureModelErrors = false)
     {
+        _captureModelErrors = captureModelErrors;
         _errorWatchStart = trackCaptureBaseline ? DateTime.UtcNow.Ticks : 0;
         var expanded = Environment.ExpandEnvironmentVariables((path ?? string.Empty).Trim());
         _rootPath = expanded.Length == 0 ? string.Empty : Path.GetFullPath(expanded,
@@ -113,14 +117,14 @@ public sealed class ExternalLogTail : IDisposable
         // 族判定在"打开文件之前"做一次：MaaFW 归档的头几十行往往是外壳启动日志
         // （`[INFO][mxu_lib::commands::…]`），只在逐行流里判会把这些行当"不认识"原样放出来。
         _pipeline = new ExternalLogPipeline(
-            _view, ProbeMaafw(), ExternalLogAdapterRegistry.Select(adapterHint), analyzePanel, adapterHint);
+            _view, ProbeMaafw(), ExternalLogAdapterRegistry.Select(adapterHint), analyzePanel, adapterHint, displayRules, captureModelErrors: captureModelErrors);
         BeginLoadLabels(baseDirectory);
         try
         {
             foreach (var file in Candidates())
             {
                 using var stream = Open(file);
-                var cursor = new Cursor { Creation = File.GetCreationTimeUtc(file).Ticks };
+                var cursor = new Cursor(file) { Creation = File.GetCreationTimeUtc(file).Ticks };
                 cursor.Offset = followTail ? stream.Length : 0;
                 cursor.Anchor = ReadAnchor(stream, cursor.Offset);
                 DetectExistingBom(stream, cursor);
@@ -390,7 +394,7 @@ public sealed class ExternalLogTail : IDisposable
         var creation = File.GetCreationTimeUtc(path).Ticks;
         if (!_files.TryGetValue(path, out var cursor))
         {
-            cursor = new Cursor { Creation = creation };
+            cursor = new Cursor(path) { Creation = creation };
             if (_errorWatchStart != 0 && creation <= _errorWatchStart)
             {
                 SetErrorBaseline(cursor, stream);
@@ -401,7 +405,7 @@ public sealed class ExternalLogTail : IDisposable
                  !ReadAnchor(stream, cursor.Offset).SequenceEqual(cursor.Anchor))
         {
             // baseline 之后的截断/重建也必须从零开始，不能 Math.Min(baseline, length)。
-            cursor = new Cursor { Creation = creation };
+            cursor = new Cursor(path) { Creation = creation };
             _files[path] = cursor;
         }
 
@@ -659,7 +663,7 @@ public sealed class ExternalLogTail : IDisposable
 
         var raw = text.TrimEnd('\r');
         var fresh = _errorWatchStart != 0 && (lineStart ?? cursor.PendingStart) >= cursor.ErrorBaseline;
-        var captureId = fresh && RawErrorCaptureId.Length == 0 && ExternalLogFilter.IsScreenshotError(raw)
+        var captureId = fresh && !_captureModelErrors && RawErrorCaptureId.Length == 0 && ExternalLogFilter.IsScreenshotError(raw)
             ? Guid.NewGuid().ToString("N")[..12] : string.Empty;
         if (captureId.Length > 0) RawErrorCaptureId = captureId;
         var line = ExternalLogFilter.Parse(raw, keywords, wasTruncated);
@@ -667,7 +671,7 @@ public sealed class ExternalLogTail : IDisposable
 
         // 投影与适配在 ExternalLogPipeline 里（P7 抽出，主控侧共用同一份）。
         var first = result.Count;
-        _pipeline.Append(line, raw, keywords, result);
+        _pipeline.Append(line, raw, keywords, result, cursor.FileName);
         for (var index = first; index < result.Count; index++)
         {
             result[index].CanCaptureError = fresh;

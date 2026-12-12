@@ -1,6 +1,5 @@
 // -*- coding: utf-8 -*-
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -11,8 +10,7 @@ using Yomori.Services;
 namespace Yomori.Views;
 
 /// <summary>
-/// 首次启动初始化向导的编排器：精简检测 → 四项检测 → 自动测速 + 解锁（首次 + 3 重试）
-/// → 仅第四项未过时写 INI。状态通过事件抛给 <see cref="InitWizardDialog"/>，控制器不碰任何控件。
+/// 首次启动初始化向导的编排器。检查系统与随包组件，缺少匹配配置时进入 INI 补充页。
 /// </summary>
 /// <remarks>
 /// <para>🔑 线程纪律：所有探测 / 下载 / 解锁都在 <c>Task.Run</c> 里起步（解锁含注册表写入与
@@ -40,25 +38,22 @@ internal sealed class InitWizardController
     /// <summary>进度更新：当前步 / 总步 / 描述。</summary>
     public event Action<int, int, string>? ProgressChanged;
 
-    /// <summary>选中线路更新。</summary>
-    public event Action<string>? NodeSelected;
-
     /// <summary>解锁成功，进入完成页。</summary>
     public event Action<RdpUnlockSnapshot>? Succeeded;
 
-    /// <summary>需要用户粘贴 INI（仅第四项未过），带当前快照。</summary>
+    /// <summary>当前构建缺少 INI 配置，带当前快照。</summary>
     public event Action<RdpUnlockSnapshot>? NeedIni;
 
-    /// <summary>精简系统 / 重试耗尽 / 不可恢复失败，带原因列表。</summary>
-    public event Action<string, IReadOnlyList<string>>? Failed;
+    /// <summary>初始化失败时供向导显示的简要报告。</summary>
+    public event Action<InitWizardFailureReport>? Failed;
 
-    /// <summary>INI 写入后仍只有第四项没过：留在 3.5 步，带错误原因。</summary>
+    /// <summary>提交的 INI 未通过校验或服务回读，返回原因。</summary>
     public event Action<string>? IniRejected;
 
     /// <summary>取消（窗口关闭）。</summary>
     public void Cancel() => _cts?.Cancel();
 
-    /// <summary>跑完整初始化链：精简检测 → 四项检测 → 测速 → 解锁（最多 4 次）。</summary>
+    /// <summary>完成本机预检并按需启用随包组件。</summary>
     public async Task RunAsync(AppConfig config)
     {
         _cts = new CancellationTokenSource();
@@ -71,10 +66,9 @@ internal sealed class InitWizardController
             var integrity = await Task.Run(() => RdpSystemIntegrity.Check(), token);
             if (integrity.IsStripped)
             {
-                FireFailed("系统 RDP 组件被精简，无法自动解锁",
-                    integrity.Reasons.Count > 0
-                        ? integrity.Reasons
-                        : new[] { "缺少远程桌面所需组件，请先修复系统后再运行初始化。" });
+                var missingComponents = string.Join(Environment.NewLine, integrity.Reasons);
+                FireFailed(new InitWizardFailureReport("检查系统远程桌面组件", "Windows 缺少远程桌面所需的系统组件。",
+                    "修复 Windows 的远程桌面组件后，再运行初始化。", missingComponents), missingComponents);
                 return;
             }
 
@@ -98,31 +92,16 @@ internal sealed class InitWizardController
 
                 if (attempt == 1)
                 {
-                    ReportStatus("正在选择下载线路…");
+                    ReportStatus("正在检查本机 RDP 配置…");
                 }
                 else
                 {
                     ReportStatus(InitWizardPlan.RetryingPrefix + (attempt - 1) + InitWizardPlan.RetryingSuffix);
                 }
 
-                // 每轮都重新测速（线路会抖动）；全部不可达时直连兜底，不阻塞
-                var nodes = RdpAccelerationProbe.Nodes(_config.RdpAccelerationPrefix);
-                var ranked = await Task.Run(
-                    () => RdpAccelerationProbe.ProbeAsync(nodes, network, cancellationToken: token), token);
-                var best = ranked.FirstOrDefault(r => r.Ok);
-                var acceleration = best.Name is null
-                    ? RdpAccelerationSettings.Disabled
-                    : RdpAccelerationProbe.ToSettings(best);
-                Fire(() => NodeSelected?.Invoke(
-                    best.Name is null
-                        ? InitWizardPlan.AllNodesUnreachable
-                        : $"已选线路：{best.Name} —— {best.Display}"));
-
                 var request = new RdpUnlockRequest
                 {
-                    AntivirusConfirmed = true,   // 第二页勾选确认
-                    Acceleration = acceleration,
-                    // ManualIniText 留空 —— 第四项单独走 3.5 步
+                    Acceleration = RdpAccelerationSettings.Disabled,
                 };
 
                 var progress = new DispatcherProgress<RdpProgressInfo>(_queue, info =>
@@ -138,7 +117,7 @@ internal sealed class InitWizardController
                 }
 
                 // 仅第四项未过 → 交给 3.5 步
-                if (FirstThreePass(snapshot))
+                if (FirstThreePass(snapshot) || result.Steps.Any(step => step.Key == "ini-required"))
                 {
                     Fire(() => NeedIni?.Invoke(snapshot));
                     return;
@@ -146,13 +125,13 @@ internal sealed class InitWizardController
 
                 if (IsNonRecoverable(result))
                 {
-                    FireFailed("初始化未完成：", DescribeFailures(result, snapshot));
+                    ReportUnlockFailure(result, snapshot);
                     return;
                 }
 
                 if (attempt == InitWizardPlan.MaxUnlockAttempts)
                 {
-                    FireFailed("初始化未完成：已重试 3 次仍未通过", DescribeFailures(result, snapshot));
+                    ReportUnlockFailure(result, snapshot, exhaustedRetries: attempt - 1);
                     return;
                 }
 
@@ -165,7 +144,7 @@ internal sealed class InitWizardController
         }
         catch (Exception ex)
         {
-            FireFailed("初始化过程中出现未预期错误", new[] { ex.GetType().Name + ": " + ex.Message });
+            FireFailed(InitWizardFailureReport.Unknown, ex.ToString());
         }
     }
 
@@ -184,15 +163,17 @@ internal sealed class InitWizardController
             ReportStatus("正在写入 INI 配置…");
             var progress = new DispatcherProgress<RdpProgressInfo>(_queue, info =>
                 ProgressChanged?.Invoke(info.Step, info.Total, info.Text));
-            var result = await Task.Run(
-                () => RdpUnlockService.ApplyManualIniAsync(text, progress, token), token);
+            var result = await Task.Run(() => snapshot.WrapperState == RdpWrapperState.NotInstalled
+                ? RdpUnlockService.UnlockAsync(new RdpUnlockRequest { ManualIniText = text },
+                    UpdateNetworkSettings.FromConfig(_config), progress, token)
+                : RdpUnlockService.ApplyManualIniAsync(text, progress, token), token);
             var final = result.Final ?? await Task.Run(() => RdpReadOnlyDetector.Detect(), token);
 
             if (final.AllPass)
             {
                 Fire(() => Succeeded?.Invoke(final));
             }
-            else if (FirstThreePass(final))
+            else if (FirstThreePass(final) || snapshot.WrapperState == RdpWrapperState.NotInstalled)
             {
                 // 版本对上了但仍没覆盖 —— 留在 3.5 步让用户改文本重试
                 Fire(() => IniRejected?.Invoke(
@@ -238,6 +219,7 @@ internal sealed class InitWizardController
             var key = step.Key ?? "";
             if (key.StartsWith("lock", StringComparison.OrdinalIgnoreCase)
                 || key.StartsWith("precheck", StringComparison.OrdinalIgnoreCase)
+                || key.Equals("bundled-install", StringComparison.OrdinalIgnoreCase)
                 || key.StartsWith("elevat", StringComparison.OrdinalIgnoreCase)
                 || key.StartsWith("backup", StringComparison.OrdinalIgnoreCase))
             {
@@ -248,36 +230,16 @@ internal sealed class InitWizardController
         return false;
     }
 
-    private static IReadOnlyList<string> DescribeFailures(
-        RdpOperationResult result, RdpUnlockSnapshot snapshot)
+    private void ReportUnlockFailure(RdpOperationResult result, RdpUnlockSnapshot snapshot, int exhaustedRetries = 0)
     {
-        var lines = new List<string>();
-        if (!string.IsNullOrWhiteSpace(result.Summary))
+        var diagnostic = result.FormatReport();
+        if (string.IsNullOrWhiteSpace(result.Detail))
         {
-            lines.Add(result.Summary);
+            diagnostic += RdpUnlockDiagnostics.FormatDetail(snapshot);
         }
 
-        foreach (var step in result.Steps.Where(s => s.Outcome == RdpStepOutcome.Fail))
-        {
-            lines.Add($"[{step.Title}] {step.Detail}");
-        }
-
-        foreach (var item in snapshot.Items.Where(i => i.Level != RdpProbeLevel.Pass))
-        {
-            lines.Add($"{item.Title}：{item.ValueText} —— {item.Advice}");
-        }
-
-        foreach (var error in snapshot.Errors)
-        {
-            lines.Add(error);
-        }
-
-        if (lines.Count == 0)
-        {
-            lines.Add("解锁流程未报告具体原因，请查看运行日志。");
-        }
-
-        return lines;
+        var report = InitWizardFailureReport.FromUnlockResult(result, snapshot) with { ExhaustedRetries = exhaustedRetries };
+        FireFailed(report, diagnostic);
     }
 
     private void ReportStatus(string text) => Fire(() => StatusChanged?.Invoke(text));
@@ -294,8 +256,11 @@ internal sealed class InitWizardController
         }
     }
 
-    private void FireFailed(string title, IReadOnlyList<string> reasons) =>
-        Fire(() => Failed?.Invoke(title, reasons));
+    private void FireFailed(InitWizardFailureReport report, string diagnostic)
+    {
+        App.ViewModel.AppendLog($"[初始化向导] {report.Location}失败。{report.Reason}{Environment.NewLine}{diagnostic.TrimEnd()}");
+        Fire(() => Failed?.Invoke(report));
+    }
 
     /// <summary>UI 线程安全的进度接收器（与 SettingsPage 里那套同构，避免 Progress&lt;T&gt; 掀进程）。</summary>
     private sealed class DispatcherProgress<T> : IProgress<T>

@@ -418,7 +418,8 @@ fn read_loop<R: std::io::Read>(
                 let _ = tx.send(Frame::Pong { id: String::new(), t });
             }
             Frame::Command { id, tasks, shutdown_after_done, shutdown_delay_seconds,
-                enable_timeout_screenshot, enable_log_error_screenshot, pre_wait_done_for_order, include_stats_runs, .. } => {
+                enable_timeout_screenshot, enable_log_error_screenshot, enable_model_log_error_screenshot,
+                pre_wait_done_for_order, include_stats_runs, .. } => {
                 let mut input = shared.window_input.lock().unwrap();
                 if input.blocks_legacy() {
                     if let Err(error) = input.stop() {
@@ -429,7 +430,8 @@ fn read_loop<R: std::io::Read>(
                 }
                 start_command(shared, tx, config, id, tasks,
                     shutdown_after_done, shutdown_delay_seconds,
-                    enable_timeout_screenshot, enable_log_error_screenshot, pre_wait_done_for_order, include_stats_runs);
+                    enable_timeout_screenshot, enable_log_error_screenshot, enable_model_log_error_screenshot,
+                    pre_wait_done_for_order, include_stats_runs);
             }
             Frame::Stop { id, emergency } => {
                 let flag = command_control(shared, &id);
@@ -502,6 +504,7 @@ fn start_command(
     shutdown_delay_seconds: i32,
     enable_timeout_screenshot: bool,
     enable_log_error_screenshot: bool,
+    enable_model_log_error_screenshot: bool,
     pre_wait_done_for_order: i32,
     include_stats_runs: bool,
 ) {
@@ -541,6 +544,7 @@ fn start_command(
             shutdown_delay_seconds,
             enable_timeout_screenshot,
             enable_log_error_screenshot,
+            enable_model_log_error_screenshot,
             pre_wait_done_for_order,
             include_stats_runs,
         },

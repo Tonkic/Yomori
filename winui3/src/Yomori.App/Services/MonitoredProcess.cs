@@ -2,7 +2,10 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Text;
 
 namespace Yomori.Services;
 
@@ -122,7 +125,7 @@ public sealed class ManagedProcessAdapter : IMonitoredProcess
     }
 }
 
-/// <summary>用 ShellExecuteEx(runas) 启动的提权进程适配器。</summary>
+/// <summary>监控通过 ShellExecuteEx 或 OpenProcess 取得的进程句柄。</summary>
 public sealed class ElevatedProcessAdapter : IMonitoredProcess
 {
     private readonly object _gate = new();
@@ -139,8 +142,6 @@ public sealed class ElevatedProcessAdapter : IMonitoredProcess
 
     public int? Poll()
     {
-        IntPtr handleToClose = IntPtr.Zero;
-        int? exitCode = null;
         lock (_gate)
         {
             if (_exitCode is not null)
@@ -170,16 +171,11 @@ public sealed class ElevatedProcessAdapter : IMonitoredProcess
             }
             else
             {
-                _exitCode = 0;
+                _exitCode = -1;
             }
 
-            handleToClose = _handle;
-            _handle = IntPtr.Zero;
-            exitCode = _exitCode;
+            return _exitCode;
         }
-
-        CloseHandle(handleToClose);
-        return exitCode;
     }
 
     public bool Wait(int milliseconds)
@@ -267,8 +263,15 @@ public static class ProcessLauncher
     /// 被启动的 .exe / .bat 会自己弹出控制台窗口，这正是用户想在目标会话屏幕上看到的效果。
     /// （内部工具调用如 tasklist / powershell 仍应隐藏，见 ProcessHelper.RunHidden。）
     /// </summary>
-    public static IMonitoredProcess Start(string fileName, string arguments, string workingDirectory)
+    public static IMonitoredProcess Start(string fileName, string arguments, string workingDirectory, bool requireElevation = false)
     {
+        if (requireElevation)
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+                return StartElevated(fileName, arguments, workingDirectory);
+        }
+
         try
         {
             var startInfo = new ProcessStartInfo(fileName)
@@ -290,6 +293,46 @@ public static class ProcessLauncher
         catch (Win32Exception ex) when (ex.NativeErrorCode == 740)
         {
             return StartElevated(fileName, arguments, workingDirectory);
+        }
+    }
+
+    internal static IMonitoredProcess? FindStartedChild(int parentPid, string imagePath, long launchedAt, uint sessionId)
+    {
+        var fileName = Path.GetFileName(imagePath);
+        var snapshot = ProcessHelper.SnapshotProcesses();
+        var observedAt = DateTime.UtcNow.ToFileTimeUtc();
+        foreach (var item in snapshot)
+        {
+            if (item.ParentPid != parentPid || !string.Equals(item.Name, fileName, StringComparison.OrdinalIgnoreCase)) continue;
+            var child = OpenStartedProcess((uint)item.Pid, launchedAt, observedAt, sessionId,
+                image => string.Equals(image, imagePath, StringComparison.OrdinalIgnoreCase));
+            if (child is not null) return child;
+        }
+        return null;
+    }
+
+    internal static IMonitoredProcess? OpenStartedProcess(uint pid, long launchedAt, long observedAt, uint sessionId,
+        Func<string, bool> matchesImage)
+    {
+        const uint queryAndWait = 0x1000 | 0x00100000;
+        var handle = NativeMethods.OpenProcess(queryAndWait, 0, pid);
+        if (handle == IntPtr.Zero) return null;
+        try
+        {
+            if (!NativeMethods.GetProcessTimes(handle, out var created, out _, out _, out _) ||
+                created < launchedAt || created > observedAt ||
+                !NativeMethods.ProcessIdToSessionId(pid, out var session) || session != sessionId) return null;
+            var actualImage = new StringBuilder(32768);
+            var length = (uint)actualImage.Capacity;
+            if (!NativeMethods.QueryFullProcessImageNameW(handle, 0, actualImage, ref length) ||
+                !matchesImage(actualImage.ToString())) return null;
+            var process = new ElevatedProcessAdapter(handle, (int)pid);
+            handle = IntPtr.Zero;
+            return process;
+        }
+        finally
+        {
+            if (handle != IntPtr.Zero) NativeMethods.CloseHandle(handle);
         }
     }
 
@@ -320,6 +363,11 @@ public static class ProcessLauncher
         }
 
         var pid = NativeMethods.GetProcessId(info.hProcess);
+        if (pid == 0)
+        {
+            if (info.hProcess != IntPtr.Zero) NativeMethods.CloseHandle(info.hProcess);
+            throw new InvalidOperationException("提权启动后无法取得可监控的进程句柄。");
+        }
         return new ElevatedProcessAdapter(info.hProcess, (int)pid);
     }
 }

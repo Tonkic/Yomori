@@ -45,6 +45,9 @@ public sealed class LaunchResolution
 /// </summary>
 public static class LaunchPresetResolver
 {
+    internal const string LegacyMarch7thMainArgs = "main --non-interactive --after-finish None";
+    internal const string March7thMainExitArgs = "main --non-interactive --after-finish Exit";
+
     private static readonly Regex Whitespace = new(@"\s+", RegexOptions.Compiled);
 
     /// <summary>参数归一：折叠空白、去首尾。大小写不合并（返回值仍可用于忽略大小写的比较）。</summary>
@@ -218,11 +221,13 @@ public static class LaunchPresetResolver
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         manualHint = string.Empty;
 
+        var usesOkFrontend = resolution?.Frontend?.Id == "oks";
         if (resolution?.Project is { } project)
         {
             // 项目自己的清理登记优先；没有就整块用前端那份（与 log 段的继承规则一致）
             var cleanup = project.Cleanup ?? resolution.Frontend?.Cleanup;
-            AppendCommandList(choices, seen, project.Commands, project.Id, project.Name, profile, cleanup);
+            AppendCommandList(choices, seen, project.Commands, project.Id, project.Name, profile, cleanup,
+                usesOkFrontend || project.Id == "okap");
             if (manualHint.Length == 0)
             {
                 manualHint = project.ManualHint;
@@ -231,7 +236,8 @@ public static class LaunchPresetResolver
 
         if (resolution?.Frontend is { } frontend)
         {
-            AppendCommandList(choices, seen, frontend.Commands, resolution.ProjectId, frontend.Name, profile, frontend.Cleanup);
+            AppendCommandList(choices, seen, frontend.Commands, resolution.ProjectId, frontend.Name, profile, frontend.Cleanup,
+                usesOkFrontend);
             if (manualHint.Length == 0)
             {
                 manualHint = frontend.ManualHint;
@@ -243,7 +249,7 @@ public static class LaunchPresetResolver
 
     private static void AppendCommandList(
         List<LaunchChoice> choices, HashSet<string> seen, List<LaunchCommand>? commands,
-        string projectId, string projectName, LauncherProfile? profile, LaunchCleanup? cleanup)
+        string projectId, string projectName, LauncherProfile? profile, LaunchCleanup? cleanup, bool usesOkFrontend)
     {
         if (commands is null)
         {
@@ -262,7 +268,26 @@ public static class LaunchPresetResolver
                 continue;   // 依赖的文件不在（如 MaaPiCli 没配置过），这条必然失败
             }
 
-            var key = NormalizeArgs(command.Args);
+            var args = command.Args;
+            var summary = command.Summary;
+            var monitor = command.Monitor;
+            // 旧在线适配包的版本可能高于内置基线，只修正它提供的这条候选。
+            if (projectId == "m7a" && command.Id == "main" && args.Trim() == LegacyMarch7thMainArgs)
+            {
+                args = March7thMainExitArgs;
+                const string exitSummary = "完成后退出游戏，Windows 会话继续运行。此参数覆盖三月七小助手的「任务完成后」设置。";
+                summary = string.IsNullOrWhiteSpace(summary) ? exitSummary : $"{summary}。{exitSummary}";
+            }
+
+            // 已缓存的旧适配包仍可能给这几条 OK 命令推荐直接等待。
+            if (usesOkFrontend && (command.Id is "task1-exit" or "task1") &&
+                (monitor is null || monitor.Kind == MonitorKinds.Direct))
+            {
+                monitor = new LaunchMonitor { Kind = MonitorKinds.Window, WindowProcessKeyword = "ok" };
+                if (command.Id == "task1") summary = "跑完停在界面，关闭脚本窗口后队列继续";
+            }
+
+            var key = NormalizeArgs(args);
             if (!seen.Add(key))
             {
                 continue;
@@ -273,17 +298,17 @@ public static class LaunchPresetResolver
                 ProjectId = projectId,
                 ProjectName = projectName,
                 CommandId = command.Id,
-                Args = command.Args,
-                Detail = string.IsNullOrWhiteSpace(command.Summary)
+                Args = args,
+                Detail = string.IsNullOrWhiteSpace(summary)
                     ? command.Name
-                    : $"{command.Name} · {command.Summary}",
-                Summary = command.Summary,
+                    : $"{command.Name} · {summary}",
+                Summary = summary,
                 Precondition = command.Precondition,
                 Primary = command.Primary,
                 Volatile = command.Volatile,
                 Verified = command.Verified,
                 TimeoutMinutes = command.TimeoutMinutes,
-                Monitor = command.Monitor,
+                Monitor = monitor,
                 Cleanup = cleanup,
             });
         }
@@ -373,8 +398,13 @@ public static class LaunchPresetResolver
             return null;
         }
 
-        var directory = string.Empty;
-        if (profile is not null && profile.ExeDirectory.Length > 0)
+        const string okApPortableLogs = "data/apps/ok-ap/working/logs";
+        var directory = useKnownLogLocation && presetId.Equals("okap", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(FileName(scriptPath), "ok-ap.cmd", StringComparison.OrdinalIgnoreCase)
+            && preset.Dirs.Exists(dir => dir.Replace('\\', '/').Equals(okApPortableLogs, StringComparison.OrdinalIgnoreCase))
+            && Path.GetDirectoryName(scriptPath) is { Length: > 0 } root
+            ? CombineUnder(root, okApPortableLogs) : string.Empty;
+        if (directory.Length == 0 && profile is not null && profile.ExeDirectory.Length > 0)
         {
             foreach (var candidate in preset.Dirs)
             {
@@ -561,9 +591,21 @@ public static class LaunchPresetResolver
         var monitor = choice.Monitor;
         if (monitor is not null && !task.CleanupTouched)
         {
+            var usedOkWindow = task.UsesOkWindowMonitor;
+            task.WindowProcessKeyword = monitor.WindowProcessKeyword;
+            if (usedOkWindow && task.WindowProcessKeyword is null)
+            {
+                task.WaitMode = WaitModes.DirectProcess;
+            }
+
             switch (monitor.Kind)
             {
                 case MonitorKinds.Window:
+                    if (task.WindowProcessKeyword == "ok")
+                    {
+                        task.WaitMode = WaitModes.WindowTitle;
+                        break;
+                    }
                     task.WindowKeywords = new List<string>(monitor.Keywords);
                     task.ProcessKeywords = new List<string>();
                     break;

@@ -124,7 +124,7 @@ mac  = HMAC-SHA256(key, rawBytes(nonce) || rawBytes(agentNonce))
 
 | 消息 | 方向 | 字段 |
 |---|---|---|
-| `command` | 主控 → 代理 | `type`、`id`、`createdAt`、`controllerUser`、`tasks[]`、`shutdownAfterDone`、`shutdownDelaySeconds`、`enableTimeoutScreenshot`、`preWaitDoneForOrder`、`notifyOnTaskDone`、`notifyOnAllDone` |
+| `command` | 主控 → 代理 | `type`、`id`、`createdAt`、`controllerUser`、`tasks[]`、`shutdownAfterDone`、`shutdownDelaySeconds`、`enableTimeoutScreenshot`、`enableLogErrorScreenshot`（可选）、`enableModelLogErrorScreenshot`（可选）、`preWaitDoneForOrder`、`notifyOnTaskDone`、`notifyOnAllDone` |
 | `ack` | 代理 → 主控 | `type`、`id`、`ok` |
 | `stop` | 主控 → 代理 | `type`、`id`、`emergency` |
 | `status` | 代理 → 主控 | `type`、`id`、`agentUser`、`agentVersion`、`phase`、`statusText`、`currentTask`、`progress`、`total`、`elapsedSeconds`、`updatedAt`、`machine`、`events[]`、`liveLogProtocol`、`liveLogError`、`candidateProcesses[]` |
@@ -139,13 +139,13 @@ mac  = HMAC-SHA256(key, rawBytes(nonce) || rawBytes(agentNonce))
 
 窗口取帧扩展不更改握手或旧消息形状。主控在当前连接发 `mcp_call`（`op: "window_capabilities"`）；仅在收到 `ok: true` 且 `data: "window_capture_v1"` 后，才在同一连接发 `op: "observe_window"` 与 `processExe`。成功的 `mcp_reply` 额外携带 `windowBinding`，`data` 是原生客户区 PNG 的 base64，源尺寸与输出尺寸相同；`capturedAtMs` 是代理读到 WGC 帧时的 Unix 毫秒数。其他请求和回包省略扩展字段。主控的等待者及能力缓存属于具体 TCP 连接，重连后重新协商，旧连接回包不得作为当前连接结果。公开工具参见 [MCP 窗口取帧](window-mcp.md)。
 
-输入扩展（Rust 3.2.6+）在同一连接另行探测 `op: "window_input_capabilities"`，要求 `ok: true` 且 `data: "window_input_v1"`。之后才发送 `op: "window_input"` 及 `windowInput` 对象：`action`、`binding`（可选）、`frameSeq`（可选）、`leaseId`（可选）。键、坐标、鼠标键、滚轮量复用原有 `mcp_call` 字段。`acquire` 成功时 `data` 为租约 ID；其他操作成功时为空。`op: "window_input_stop"` 不携带扩展字段，在目标连接的读取路径上使排队的旧输入失效并清理该租约，不停止任务队列。代理在连接关闭时也尝试清理；释放失败则保留待清理状态，拒绝新输入并继续尝试。主控不会在新连接重发回执不确定的动作。公开参数参见 [MCP 窗口取帧与输入](window-mcp.md)。
+输入扩展在同一连接另行探测 `op: "window_input_capabilities"`，要求 `ok: true` 且 `data: "window_input_v1"`。合并上游后的测试包使用 Rust 3.2.9；版本号不能代替能力探测。探测通过后才发送 `op: "window_input"` 及 `windowInput` 对象：`action`、`binding`（可选）、`frameSeq`（可选）、`leaseId`（可选）。键、坐标、鼠标键、滚轮量复用原有 `mcp_call` 字段。`acquire` 成功时 `data` 为租约 ID；其他操作成功时为空。`op: "window_input_stop"` 不携带扩展字段，在目标连接的读取路径上使排队的旧输入失效并清理该租约，不停止任务队列。代理在连接关闭时也尝试清理；释放失败则保留待清理状态，拒绝新输入并继续尝试。主控不会在新连接重发回执不确定的动作。公开参数参见 [MCP 窗口取帧与输入](window-mcp.md)。
 
 ### 5.3 嵌套结构
 
 `command.tasks[]` 元素为现有 `TaskConfig` 模型，共 40 个键，全部为 snake_case。完整键名见 `tests/fixtures/agent/command-minimal.ndjson`。任务类型由 `task_kind` 决定（`script` / `wait` / `finish`）。
 
-启用日志报错截图时，Rust 代理 3.2.4 起可在本轮新增、且关联着活动任务进程的日志上附带 `captureTail`。3.2.5 起恢复代理端的原始报错抓图，命中的日志带 `rawCaptureId`，可直接关联该行的旧规则与模型异常，避免再次请求同一张截图。主控分析确认任务错误后，可用原指令 ID、任务名和该值（`tailToken`）请求截图。代理核对任务仍在执行，沿用已有截图限频，成功后用 `shot` 帧回传 `stage: "log_error"` 及同一个 `captureId`。主控通过该标识把截图附到对应异常点。
+`enableLogErrorScreenshot` 授权代理按原始日志错误触发截图，命中的日志可附带 `rawCaptureId`。Rust 代理 3.2.8 起支持 `enableModelLogErrorScreenshot`。这个字段设为 `true` 时，只有主控可以请求报错截图，代理在本轮新增且关联活动任务进程的日志上附带 `captureTail`，包括原始级别为错误的行。主控分析确认任务错误后，以原指令 ID、任务名和 `tailToken` 请求截图。代理核对任务仍在执行，沿用截图限频，并以 `shot` 帧回传 `stage: "log_error"` 和对应 `captureId`。缺少 `enableModelLogErrorScreenshot` 的指令按原协议处理。
 
 `status.events[]` 元素字段：`seq`、`kind`、`time`、`taskName`、`message`、`index`、`total`、`elapsedSeconds`、`isAbnormal`。`kind` 取值包含 `task_started`、`task_done`、`finished`、`ext_log`。
 

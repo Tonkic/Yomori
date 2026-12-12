@@ -72,6 +72,7 @@ public sealed class TaskExternalLogLine
     public string TaskName { get; }
     public ExternalLogLine Line { get; }
     internal string RunId { get; }
+    internal bool CaptureModelErrors { get; init; }
 }
 
 internal sealed class ExternalLogTailState
@@ -131,6 +132,7 @@ public sealed class ScriptRunner
     private readonly int _shutdownDelaySeconds;
     private readonly bool _enableTimeoutScreenshot;
     private readonly bool _enableLogErrorScreenshot;
+    private readonly bool _captureModelErrors;
     private static int _logErrorShotBusy;
     private static long? _lastLogErrorShotAt;
     private readonly FileLogger _logger;
@@ -222,13 +224,14 @@ public sealed class ScriptRunner
         bool enableTimeoutScreenshot,
         int preWaitDoneForOrder = 0,
         bool runsInRemoteSession = false,
-        bool enableLogErrorScreenshot = false)
+        bool enableLogErrorScreenshot = false, bool captureModelErrors = false)
     {
         _tasks = new List<TaskConfig>(tasks);
         _shutdownAfterDone = shutdownAfterDone;
         _shutdownDelaySeconds = Math.Max(0, shutdownDelaySeconds);
         _enableTimeoutScreenshot = enableTimeoutScreenshot;
         _enableLogErrorScreenshot = enableLogErrorScreenshot;
+        _captureModelErrors = enableLogErrorScreenshot && captureModelErrors;
         _logger = logger;
         _stats = stats;
         _preWaitDoneForOrder = preWaitDoneForOrder;
@@ -247,6 +250,8 @@ public sealed class ScriptRunner
     public string SessionFinishOverride { get; private set; } = SessionFinishModes.Keep;
 
     // ---------------- 外部脚本实时日志 ----------------
+
+    private LaunchPresetLibrary? _logAdaptations;
 
     /// <summary>进程启动前建立 baseline；每个任务始终由独立 worker 读取。</summary>
     private ExternalLogTailState? StartExternalLogTail(TaskConfig task, string scriptDirectory)
@@ -268,7 +273,9 @@ public sealed class ScriptRunner
                 };
                 var tail = new ExternalLogTail(task.ExternalLogPath, task.ExternalLogPattern,
                     task.ExternalLogEncoding, task.ExternalLogFollowTail, scriptDirectory,
-                    task.ExternalLogRecursive, task.ExternalLogView, hint, _enableLogErrorScreenshot, analyzePanel: true)
+                    task.ExternalLogRecursive, task.ExternalLogView, hint, _enableLogErrorScreenshot, analyzePanel: true,
+                    displayRules: _logAdaptations is { } library ? LaunchPresetStore.FindLogRules(library, task) : null,
+                    captureModelErrors: _captureModelErrors)
                 {
                     ModelTaskName = task.DisplayName,
                 };
@@ -412,7 +419,7 @@ public sealed class ScriptRunner
 
         void Emit(ExternalLogLine line)
         {
-            if (!final && _enableLogErrorScreenshot && TaskLogModel.ErrorsEnabled && line.CanCaptureError &&
+            if (!final && _captureModelErrors && line.CanCaptureError &&
                 line.AnalysisErrors.Count != 0 && line.ErrorCaptureId.Length == 0)
             {
                 var id = Guid.NewGuid().ToString("N")[..12];
@@ -469,7 +476,10 @@ public sealed class ScriptRunner
     private void EmitExternalLogLine(TaskConfig task, ExternalLogLine line, bool diagnostic = false)
     {
         // 诊断只走带任务归属的实时日志通道，不经 Logged/status.json.Events。
-        InvokeSafely(TaskExternalLogLineRead, new TaskExternalLogLine(task.DisplayName, line, _stats.SessionId), nameof(TaskExternalLogLineRead));
+        InvokeSafely(TaskExternalLogLineRead, new TaskExternalLogLine(task.DisplayName, line, _stats.SessionId)
+        {
+            CaptureModelErrors = _captureModelErrors,
+        }, nameof(TaskExternalLogLineRead));
         if (!diagnostic) { InvokeSafely(ExternalLogLineRead, line, nameof(ExternalLogLineRead)); }
     }
 
@@ -602,6 +612,7 @@ public sealed class ScriptRunner
 
     private void RunCore()
     {
+        _logAdaptations = LaunchPresetStore.Library;
         var stopped = false;
 
         // 候选进程按"本轮"重算：上一轮的候选留到新一轮开始前都还能被界面读到
@@ -1187,6 +1198,7 @@ public sealed class ScriptRunner
         }
 
         var monitorSpec = BuildMonitorSpec(task);
+        var monitorOkWindow = task.UsesOkWindowMonitor;
         if (task.WaitMode == WaitModes.FireAndContinue)
         {
             Log("等待模式：启动后不等待；此任务启动成功后会立即进入后续任务。");
@@ -1235,14 +1247,42 @@ public sealed class ScriptRunner
         }
 
         var workingDirectory = sourceRoot ?? Path.GetDirectoryName(scriptPath) ?? AppPaths.BaseDir;
+        var workerPath = Path.Combine(workingDirectory, @"data\apps\ok-ap\python\pythonw.exe");
+        var launchOkAp = (monitorSpec.Kind == MonitorKinds.Direct || monitorOkWindow)
+            && task.WaitMode != WaitModes.FireAndContinue
+            && Path.GetFileName(scriptPath).Equals("ok-ap.cmd", StringComparison.OrdinalIgnoreCase)
+            && (!task.UseArgs || !CommandLine.LooksLikeFullCommand(task.Args))
+            && (string.Equals(task.ScriptProjectId, "okap", StringComparison.OrdinalIgnoreCase) || File.Exists(workerPath));
+        var trackOkAp = launchOkAp && !monitorOkWindow;
+        if (launchOkAp && (!File.Exists(workerPath) ||
+            !File.Exists(Path.Combine(workingDirectory, @"data\apps\ok-ap\working\main.py"))))
+        {
+            var message = $"任务「{name}」无法确认 ok-ap 便携版的运行环境，请完整解压并重新绑定 ok-ap.cmd。";
+            Log(message);
+            MarkTaskError(message, name);
+            RaiseTaskCompleted(name, index, total, 0, message, abnormal: true);
+            return RunOutcome.Continue;
+        }
+
+        uint workerSession = 0;
+        if ((launchOkAp || monitorOkWindow) &&
+            !NativeMethods.ProcessIdToSessionId((uint)Environment.ProcessId, out workerSession))
+        {
+            var message = $"任务「{name}」无法确认 OK 脚本的执行会话，已跳过。";
+            Log(message);
+            MarkTaskError(message, name);
+            RaiseTaskCompleted(name, index, total, 0, message, abnormal: true);
+            return RunOutcome.Continue;
+        }
 
         var logTail = StartExternalLogTail(task, workingDirectory);
 
         IMonitoredProcess process;
         gameTracker?.MarkLaunch();
+        var launchedAt = launchOkAp || monitorOkWindow ? DateTime.UtcNow.ToFileTimeUtc() : 0;
         try
         {
-            process = ProcessLauncher.Start(fileName, arguments, workingDirectory);
+            process = ProcessLauncher.Start(fileName, arguments, workingDirectory, requireElevation: launchOkAp);
         }
         catch (Exception ex)
         {
@@ -1257,7 +1297,7 @@ public sealed class ScriptRunner
             return RunOutcome.Continue;
         }
 
-        gameTracker?.Begin(process.Pid);
+        if (!trackOkAp) gameTracker?.Begin(process.Pid);
         started();
         var processNames = ProcessNamesForTask(task, scriptPath);
         TrackProcess(process, processNames, task);
@@ -1276,7 +1316,42 @@ public sealed class ScriptRunner
         }
 
         var stopwatch = Stopwatch.StartNew();
-        if (!ConfirmLaunchSuccess(task, process, name, stopwatch, monitorSpec, gameTracker))
+        var confirmed = false;
+        if (trackOkAp)
+        {
+            Log($"任务「{name}」正在等待 ok-ap 便携版启动工作进程。");
+            while (stopwatch.Elapsed.TotalSeconds < LaunchRelayGraceSeconds)
+            {
+                if (_stopRequested) break;
+                var worker = ProcessLauncher.FindStartedChild(process.Pid, workerPath, launchedAt, workerSession);
+                if (worker is not null)
+                {
+                    TrackProcess(worker, processNames, task);
+                    if (logTail is not null && _enableLogErrorScreenshot) logTail.ScreenshotProcess = worker;
+                    UntrackProcess(process);
+                    process = worker;
+                    gameTracker?.Begin(worker.Pid);
+                    Log($"任务「{name}」已接续跟踪 ok-ap 工作进程，PID：{worker.Pid}。");
+                    confirmed = true;
+                    break;
+                }
+                WaitPoll(100);
+            }
+            if (!confirmed && !_stopRequested)
+            {
+                TerminateTrackedProcess(process);
+                var message = $"任务「{name}」未检测到本次启动的 ok-ap 工作进程，请检查完整解压、管理员权限及本次启动日志。";
+                Log(message);
+                MarkTaskError(message, name);
+            }
+        }
+        else
+        {
+            // OK 的直接进程可以在更新交接时先退出，主循环仍需等待本轮脚本窗口。
+            confirmed = monitorOkWindow || ConfirmLaunchSuccess(task, process, name, stopwatch, monitorSpec, gameTracker);
+        }
+
+        if (!confirmed)
         {
             // 停止请求把启动确认 / 接力确认打断了 —— 进程很可能还活着（是我们主动放弃等待，
             // 不是它退出了），所以既不解除登记、也不记"启动失败或提前退出"这条异常：
@@ -1296,7 +1371,7 @@ public sealed class ScriptRunner
             return RunOutcome.Continue;
         }
 
-        InvokeSafely(TaskLaunchSucceeded, name, nameof(TaskLaunchSucceeded));
+        if (!monitorOkWindow) InvokeSafely(TaskLaunchSucceeded, name, nameof(TaskLaunchSucceeded));
 
         if (task.WaitMode == WaitModes.FireAndContinue)
         {
@@ -1316,7 +1391,7 @@ public sealed class ScriptRunner
         var lastEmitSecond = -1;
 
         var monitorSeen = false;
-        var monitorWaitLogged = false;
+        double? launcherExitedAt = null;
         double? monitorAbsentSince = null;
 
         // 后代扫描的节拍：轮询是 200～350ms，扫描取 2 秒（一次 Toolhelp32 快照，2-5ms）。
@@ -1376,7 +1451,33 @@ public sealed class ScriptRunner
 
             if (monitorKind is MonitorKinds.Window or MonitorKinds.Process or MonitorKinds.Cmdline)
             {
-                var (present, matchedKeyword) = IsMonitorPresent(monitorSpec);
+                bool present;
+                string matchedKeyword;
+                if (monitorOkWindow)
+                {
+                    var window = ProcessHelper.FindOkScriptWindow(scriptPath, launchedAt, workerSession);
+                    var owner = window.Process;
+                    present = owner is not null;
+                    matchedKeyword = owner is not null ? $"{window.Title}，PID {owner.Pid}" : string.Empty;
+                    if (owner is not null)
+                    {
+                        if (exitCode.HasValue && owner.Pid != process.Pid)
+                        {
+                            TrackProcess(owner, processNames, task);
+                            UntrackProcess(process);
+                            process = owner;
+                            if (logTail is not null && _enableLogErrorScreenshot) logTail.ScreenshotProcess = owner;
+                        }
+                        else
+                        {
+                            owner.Dispose();
+                        }
+                    }
+                }
+                else
+                {
+                    (present, matchedKeyword) = IsMonitorPresent(monitorSpec);
+                }
                 var label = monitorSpec.Label;
 
                 if (present)
@@ -1389,7 +1490,8 @@ public sealed class ScriptRunner
 
                         // 监控命中 = 目标真的起来了，此刻它的**真实镜像名**是可查的。
                         // 记下来，停止时按它清理和复查，不再依赖窗口标题（见 LearnMonitorImageNames）。
-                        LearnMonitorImageNames(task);
+                        if (monitorOkWindow) InvokeSafely(TaskLaunchSucceeded, name, nameof(TaskLaunchSucceeded));
+                        else LearnMonitorImageNames(task);
                     }
                 }
                 else if (monitorSeen)
@@ -1406,15 +1508,23 @@ public sealed class ScriptRunner
                 }
                 else if (exitCode is not null)
                 {
-                    if (!monitorWaitLogged)
+                    if (launcherExitedAt is null)
                     {
-                        monitorWaitLogged = true;
+                        launcherExitedAt = now;
                         Log($"直接启动进程已结束，仍在等待{label}出现：{string.Join(", ", monitorSpec.Keywords)}。");
                     }
 
-                    if (now >= MonitorDetectDeadlineSeconds)
+                    var detectionElapsed = monitorOkWindow ? now - launcherExitedAt.Value : now;
+                    if (detectionElapsed >= MonitorDetectDeadlineSeconds &&
+                        (!monitorOkWindow || timeoutSeconds <= 0 || now < timeoutSeconds))
                     {
                         var keywords = string.Join(", ", monitorSpec.Keywords);
+                        if (monitorOkWindow)
+                        {
+                            var failure = $"启动失败：直接进程退出后 {MonitorDetectDeadlineSeconds:0} 秒内未检测到本轮{label}「{keywords}」";
+                            MarkTaskError(failure, name);
+                            return FinishWithLog(failure, abnormal: true);
+                        }
                         var message = $"直接进程已结束，180 秒内未检测到{label}「{keywords}」，按提醒处理：可能是配置不匹配";
                         Log(message);
                         MarkTaskWarning(message, name);
@@ -1425,6 +1535,12 @@ public sealed class ScriptRunner
             else if (exitCode is not null)
             {
                 scriptExited = true;
+                if (trackOkAp && exitCode != 0)
+                {
+                    var message = $"ok-ap 工作进程异常退出，退出码：{exitCode}";
+                    MarkTaskError(message, name);
+                    return FinishWithLog(message, abnormal: true);
+                }
                 return FinishWithLog($"正常结束，退出码：{exitCode}");
             }
 
@@ -2563,6 +2679,17 @@ public sealed class ScriptRunner
     public static MonitorSpec BuildMonitorSpec(TaskConfig task)
     {
         if (task.UsesScriptExitCleanup) return new MonitorSpec();
+
+        if (task.UsesOkWindowMonitor)
+        {
+            return new MonitorSpec
+            {
+                Kind = MonitorKinds.Window,
+                Label = "OK 脚本主窗口",
+                Keywords = new List<string> { "ok" },
+                Source = "window_process_keyword",
+            };
+        }
 
         var windowKeywords = KeywordHelper.Normalize(task.WindowKeywords);
         var processKeywords = KeywordHelper.Normalize(task.ProcessKeywords);

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -7,18 +8,19 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
 using Yomori.Helpers;
 using Yomori.Models;
 using Yomori.Services;
-using Yomori.Views.Controls;
 
 namespace Yomori.Views;
 
 public sealed record ScriptCatalogBadge(string Label, string Description, Brush Color);
 
-public sealed record ScriptCatalogItem(LaunchProject Project, string Metadata, ScriptCatalogBadge[] Badges, ImageSource? Icon)
+public sealed record ScriptCatalogItem(LaunchProject Project, string Metadata, ScriptCatalogBadge[] Badges)
 {
     public string Name => Project.Name;
     public string Compatibility { get; } = string.Join(" · ", Badges.Select(badge => badge.Description));
@@ -35,32 +37,33 @@ public sealed partial class TasksPage
     private string _scriptTransferStatus = string.Empty;
     private double _scriptTransferPercent;
 
-    private static LaunchProject? FindScriptProject(TaskConfig? task) => task is { IsScriptTask: true, ScriptProjectId: { } id }
-        ? LaunchPresetStore.Library.Projects.FirstOrDefault(project => project.Id.Equals(id, StringComparison.OrdinalIgnoreCase))
+    private static LaunchProject? FindScriptProject(TaskConfig? task, LaunchPresetLibrary? library = null) =>
+        task is { IsScriptTask: true, ScriptProjectId: { } id }
+        ? (library ?? LaunchPresetStore.Library).Projects.FirstOrDefault(project => project.Id.Equals(id, StringComparison.OrdinalIgnoreCase))
         : null;
 
-    private static string FrameworkName(LaunchProject project) => project.Frontend switch
+    private static string FrameworkName(LaunchPresetLibrary library, LaunchProject project) => project.Frontend switch
     {
         "oks" => "ok-script",
         "mfaa" or "mxu" or "picli" or "mfw" => "MaaFramework · " +
-            LaunchPresetResolver.FindFrontend(LaunchPresetStore.Library, project.Frontend)?.Name,
+            LaunchPresetResolver.FindFrontend(library, project.Frontend)?.Name,
         _ when project.Id is "maaend" or "man" => "MaaFramework",
         _ => "独立项目",
     };
 
-    private static ScriptCatalogBadge[] ScriptCompatibilityBadges(LaunchProject project, bool remote,
+    private static ScriptCatalogBadge[] ScriptCompatibilityBadges(LaunchPresetLibrary library, LaunchProject project, bool remote,
         Brush success, Brush warning, Brush danger)
     {
-        var resolution = LaunchPresetResolver.ForProject(LaunchPresetStore.Library, project, scriptPath: null);
+        var resolution = LaunchPresetResolver.ForProject(library, project, scriptPath: null);
         var log = project.Log ?? resolution.Frontend?.Log;
         var hasLaunchPreset = project.Commands.Count > 0 || resolution.Frontend?.Commands.Count > 0;
         var hasAutoDownload = !remote && (project.MirrorChyanRid.Length > 0 || ScriptPackageService.GetSource(project) is not null);
         var logBadge = log switch
         {
             not { Enabled: true, Dirs.Count: > 0 } => new ScriptCatalogBadge("日志", "日志未适配", danger),
-            _ when project.Log is not null && LaunchLogConfidences.Normalize(log.Confidence) is
-                LaunchLogConfidences.Measured or LaunchLogConfidences.Source =>
+            _ when ExternalLogAdapterRegistry.Select(new ExternalLogAdapterHint { PresetId = project.Id + ":" }) is not null =>
                 new ScriptCatalogBadge("日志", "日志深度适配", success),
+            _ when project.LogRules.Count > 0 => new ScriptCatalogBadge("日志", "日志展示已适配", success),
             _ => new ScriptCatalogBadge("日志", "日志基础适配", warning),
         };
 
@@ -84,20 +87,43 @@ public sealed partial class TasksPage
         var success = (Brush)theme["YomoriSuccessBrush"];
         var warning = (Brush)theme["YomoriWarningBrush"];
         var danger = (Brush)theme["YomoriDangerSemanticBrush"];
-        var catalog = LaunchPresetStore.Library.Projects.OrderBy(project => project.Game)
+        var library = LaunchPresetStore.Library;
+        ScriptCatalogItem[] BuildCatalog(LaunchPresetLibrary snapshot) => snapshot.Projects.OrderBy(project => project.Game)
             .ThenBy(project => project.Name)
-            .Select(project => new ScriptCatalogItem(project, $"{project.Game} · {FrameworkName(project)}",
-                ScriptCompatibilityBadges(project, remote, success, warning, danger),
-                ScriptProjectIcons.ForProject(project.Id))).ToArray();
+            .Select(project => new ScriptCatalogItem(project, $"{project.Game} · {FrameworkName(snapshot, project)}",
+                ScriptCompatibilityBadges(snapshot, project, remote, success, warning, danger))).ToArray();
+
+        var catalog = BuildCatalog(library);
         var search = new TextBox { PlaceholderText = "搜索游戏、脚本或框架" };
         AutomationProperties.SetName(search, "搜索游戏、脚本或框架");
+        var updateAdaptation = new Button
+        {
+            Content = "更新适配",
+            IsEnabled = ScriptAdaptationUpdates.IsConfigured,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        AutomationProperties.SetName(updateAdaptation, "检查脚本适配更新");
+        var searchRow = new Grid { ColumnSpacing = 8 };
+        searchRow.ColumnDefinitions.Add(new ColumnDefinition());
+        searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        searchRow.Children.Add(search);
+        Grid.SetColumn(updateAdaptation, 1);
+        searchRow.Children.Add(updateAdaptation);
+        var adaptationStatus = new TextBlock
+        {
+            Foreground = (Brush)theme["YomoriTextSecondaryBrush"],
+            TextWrapping = TextWrapping.Wrap,
+        };
+        var searchControls = new StackPanel { Spacing = 6 };
+        searchControls.Children.Add(searchRow);
+        searchControls.Children.Add(adaptationStatus);
         var list = new GridView
         {
             SelectionMode = ListViewSelectionMode.Single,
             ItemsPanel = (ItemsPanelTemplate)Resources["ScriptCatalogItemsPanel"],
             ItemContainerStyle = (Style)Resources["ScriptCatalogItemStyle"],
             ItemTemplate = (DataTemplate)Resources["ScriptCatalogItemTemplate"],
-            Height = Math.Clamp(XamlRoot.Size.Height - 220, 165, 364),
+            Height = Math.Clamp(XamlRoot.Size.Height - 252, 165, 364),
         };
         ScrollViewer.SetHorizontalScrollMode(list, ScrollMode.Disabled);
         ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
@@ -115,7 +141,7 @@ public sealed partial class TasksPage
         results.Children.Add(noResults);
         var dialogContentWidth = Math.Clamp(XamlRoot.Size.Width - 96, 240, 660);
         var content = new StackPanel { Spacing = 12, Width = dialogContentWidth };
-        content.Children.Add(search);
+        content.Children.Add(searchControls);
         content.Children.Add(results);
         var title = new TextBlock
         {
@@ -146,6 +172,9 @@ public sealed partial class TasksPage
         };
         AutomationProperties.SetName(dialog, title.Text);
         dialog.Resources["ContentDialogMaxWidth"] = 740d;
+        var queue = DispatcherQueue;
+        var dialogOpen = false;
+        var updateResult = updateAdaptation.IsEnabled ? string.Empty : "当前构建使用内置脚本适配。";
         var addManually = false;
         manualAdd.Click += (_, _) =>
         {
@@ -165,14 +194,60 @@ public sealed partial class TasksPage
         void Filter()
         {
             var words = search.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            var selected = list.SelectedItem as ScriptCatalogItem;
+            var selectedId = (list.SelectedItem as ScriptCatalogItem)?.Project.Id;
             var matches = catalog.Where(item => words.All(word =>
                 item.SearchText.Contains(word, StringComparison.OrdinalIgnoreCase))).ToArray();
             list.ItemsSource = matches;
-            if (selected is not null && matches.Contains(selected)) list.SelectedItem = selected;
+            list.SelectedItem = selectedId is null ? null : matches.FirstOrDefault(item =>
+                item.Project.Id.Equals(selectedId, StringComparison.OrdinalIgnoreCase));
             noResults.Visibility = matches.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
             SizeColumns();
         }
+
+        void RefreshCatalog()
+        {
+            var current = LaunchPresetStore.Library;
+            if (!ReferenceEquals(library, current))
+            {
+                library = current;
+                catalog = BuildCatalog(current);
+                Filter();
+            }
+            adaptationStatus.Text = updateResult.Length == 0 ? $"脚本适配 v{library.Rev}"
+                : $"脚本适配 v{library.Rev} · {updateResult}";
+        }
+
+        void OnLibraryChanged() => queue.TryEnqueue(() =>
+        {
+            if (dialogOpen && _isPageLoaded) RefreshCatalog();
+        });
+
+        updateAdaptation.Click += async (_, _) =>
+        {
+            if (!dialogOpen || !updateAdaptation.IsEnabled) return;
+            updateAdaptation.IsEnabled = false;
+            updateResult = "正在检查脚本适配…";
+            RefreshCatalog();
+
+            string result;
+            try
+            {
+                result = await ScriptAdaptationUpdates.CheckAsync(UpdateNetworkSettings.FromConfig(VM.Config));
+            }
+            catch (Exception ex)
+            {
+                result = $"检查脚本适配失败（{ex.GetType().Name}）。";
+            }
+
+            queue.TryEnqueue(() =>
+            {
+                VM.AppendLog($"[脚本适配] {result}");
+                if (!dialogOpen || !_isPageLoaded) return;
+                updateResult = result;
+                updateAdaptation.IsEnabled = true;
+                RefreshCatalog();
+            });
+        };
 
         list.SelectionChanged += (_, _) => dialog.IsPrimaryButtonEnabled = list.SelectedItem is ScriptCatalogItem;
         list.Loaded += (_, _) => SizeColumns();
@@ -180,19 +255,25 @@ public sealed partial class TasksPage
         search.TextChanged += (_, _) => Filter();
         dialog.Opened += (_, _) =>
         {
+            dialogOpen = true;
+            RefreshCatalog();
             SizeColumns();
             search.Focus(FocusState.Programmatic);
         };
+        dialog.Closed += (_, _) => dialogOpen = false;
         Filter();
 
         _scriptCatalogOpen = true;
+        ScriptAdaptationUpdates.LibraryChanged += OnLibraryChanged;
         try
         {
             var result = await DialogHelper.ShowAsync(dialog);
             await DialogHelper.ToUiThreadAsync(window);
             if (!_isPageLoaded || VM.SelectedScope?.Id != scope.Id) return;
 
-            var project = result == ContentDialogResult.Primary ? (list.SelectedItem as ScriptCatalogItem)?.Project : null;
+            var selected = result == ContentDialogResult.Primary ? list.SelectedItem as ScriptCatalogItem : null;
+            var project = selected is null ? null : LaunchPresetStore.Library.Projects.FirstOrDefault(candidate =>
+                candidate.Id.Equals(selected.Project.Id, StringComparison.OrdinalIgnoreCase));
             if (project is null && !(addManually && result == ContentDialogResult.None)) return;
 
             if (VM.AddTaskRelativeToSelection(TaskKinds.Script, project, append: true) is { } task)
@@ -210,21 +291,24 @@ public sealed partial class TasksPage
         finally
         {
             await DialogHelper.ToUiThreadAsync(window);
+            dialogOpen = false;
+            ScriptAdaptationUpdates.LibraryChanged -= OnLibraryChanged;
             _scriptCatalogOpen = false;
         }
     }
 
     private void RefreshScriptSummary(TaskConfig? task)
     {
-        var project = FindScriptProject(task);
+        var library = LaunchPresetStore.Library;
+        var project = FindScriptProject(task, library);
         ScriptSummaryCard.Visibility = project is not null ? Visibility.Visible : Visibility.Collapsed;
         LegacyScriptPathRow.Visibility = project is null ? Visibility.Visible : Visibility.Collapsed;
         if (project is null || task is null) return;
 
-        var resolution = LaunchPresetResolver.ForProject(LaunchPresetStore.Library, project, task.ScriptPath);
+        var resolution = LaunchPresetResolver.ForProject(library, project, task.ScriptPath);
         var log = project.Log ?? resolution.Frontend?.Log;
         ScriptProjectName.Text = project.Name;
-        ScriptProjectMeta.Text = $"{project.Game} · {FrameworkName(project)}";
+        ScriptProjectMeta.Text = $"{project.Game} · {FrameworkName(library, project)}";
         if (log is { Enabled: true } && log.Dirs.Count > 0)
         {
             ScriptProjectMeta.Text += $"\n推荐日志 · {log.Dirs[0]}\\{log.Pattern}";
@@ -275,9 +359,10 @@ public sealed partial class TasksPage
 
     private async void OnChooseScriptDirectory(object sender, RoutedEventArgs e)
     {
+        var library = LaunchPresetStore.Library;
         if (_scriptFolderTask is not null || _scriptTransfer is not null
             || App.MainWindow is not { } window || VM.SelectedTask is not { } task
-            || FindScriptProject(task) is not { } project || !VM.CanEdit) return;
+            || FindScriptProject(task, library) is not { } project || !VM.CanEdit) return;
 
         var channelId = task.ChannelId;
         var originalPath = task.ScriptPath;
@@ -287,6 +372,7 @@ public sealed partial class TasksPage
         {
             RefreshScriptSummary(task);
             string? path;
+            var useEntryDefaults = true;
             if (remote)
             {
                 var box = new TextBox { Header = "目标机器上的脚本入口路径", Text = task.ScriptPath };
@@ -301,11 +387,15 @@ public sealed partial class TasksPage
                 await DialogHelper.ToUiThreadAsync(window);
                 if (result != ContentDialogResult.Primary) return;
                 path = box.Text.Trim().Trim('"');
-                if (!Path.IsPathFullyQualified(path) || !Path.GetExtension(path).Equals(".exe", StringComparison.OrdinalIgnoreCase))
+                if (!Path.IsPathFullyQualified(path) || !ScriptPackageService.IsSupportedEntry(path))
                 {
-                    await DialogHelper.ShowMessageAsync("路径格式不正确", "请填写目标机器上可执行文件的完整路径。");
+                    await DialogHelper.ShowMessageAsync("路径格式不正确", "请填写目标机器上 .exe、.cmd、.bat 或 .py 文件的完整路径。");
                     return;
                 }
+                var entry = Path.GetFileName(path);
+                var frontend = LaunchPresetResolver.ForProject(library, project, path).Frontend;
+                useEntryDefaults = project.Entries.Contains(entry, StringComparer.OrdinalIgnoreCase)
+                    || frontend?.Entries.Contains(entry, StringComparer.OrdinalIgnoreCase) == true;
             }
             else
             {
@@ -314,10 +404,18 @@ public sealed partial class TasksPage
                 if (directory is null || !CanSetScriptPath(task, channelId)) return;
                 var includeSource = !VM.RdpSettings.Enabled || channelId.Length == 0;
                 var entries = await Task.Run(() => ScriptPackageService.FindEntries(project, directory,
-                    includeSubdirectories: true, includeOneDragonSource: includeSource));
+                    includeSubdirectories: true, includeOneDragonSource: includeSource, library: library));
                 await DialogHelper.ToUiThreadAsync(window);
                 if (!CanSetScriptPath(task, channelId)) return;
-                path = await ChooseScriptEntryAsync(project, entries, directory);
+                if (entries.Count == 0)
+                {
+                    useEntryDefaults = false;
+                    path = await PickUnlistedScriptEntryAsync(project, directory);
+                }
+                else
+                {
+                    path = await ChooseScriptEntryAsync(project, entries, directory);
+                }
             }
 
             await DialogHelper.ToUiThreadAsync(window);
@@ -331,7 +429,7 @@ public sealed partial class TasksPage
                     await DialogHelper.ShowMessageAsync("请选择 EXE 启动器", "一条龙源码运行可在本地执行组绑定。");
                     return;
                 }
-                SetCatalogScriptPath(task, project, path);
+                SetCatalogScriptPath(task, library, project, path, useEntryDefaults);
             }
         }
         catch (Exception ex)
@@ -345,6 +443,27 @@ public sealed partial class TasksPage
             _scriptFolderTask = null;
             if (_isPageLoaded) RefreshScriptSummary(VM.SelectedTask);
         }
+    }
+
+    private static async Task<string?> PickUnlistedScriptEntryAsync(LaunchProject project, string directory)
+    {
+        if (App.MainWindow is not { } window) return null;
+        var result = await DialogHelper.ShowAsync(new ContentDialog
+        {
+            Title = "未找到已登记的启动文件",
+            Content = new TextBlock
+            {
+                Text = $"可手动选择 {project.Name} 的 .exe、.cmd、.bat 或 .py 启动文件。\n{directory}",
+                TextWrapping = TextWrapping.Wrap,
+            },
+            PrimaryButtonText = "手动选择启动文件",
+            CloseButtonText = "取消",
+        });
+        await DialogHelper.ToUiThreadAsync(window);
+        if (result != ContentDialogResult.Primary) return null;
+        var path = await DialogHelper.PickOpenFileAsync(
+            ("脚本入口", ".exe"), ("脚本入口", ".cmd"), ("脚本入口", ".bat"), ("脚本入口", ".py"));
+        return path is not null && ScriptPackageService.IsSupportedEntry(path) ? path : null;
     }
 
     private static async Task<string?> ChooseScriptEntryAsync(LaunchProject project, IReadOnlyList<string> entries, string directory)
@@ -385,28 +504,32 @@ public sealed partial class TasksPage
         return result == ContentDialogResult.Primary ? (list.SelectedItem as ListViewItem)?.Tag as string : null;
     }
 
-    private void SetCatalogScriptPath(TaskConfig task, LaunchProject project, string path)
+    private void SetCatalogScriptPath(TaskConfig task, LaunchPresetLibrary library, LaunchProject project, string path,
+        bool useEntryDefaults = true)
     {
-        var profile = ScriptRunsOnRemoteHost(task) ? new LauncherProfile() : LaunchPresetStore.BuildProfile(path);
-        var resolution = LaunchPresetResolver.ForProject(LaunchPresetStore.Library, project, path);
-        var log = LaunchPresetResolver.ResolveLog(LaunchPresetStore.Library, resolution, profile, path,
+        var profile = ScriptRunsOnRemoteHost(task) ? new LauncherProfile() : LaunchPresetStore.BuildProfile(path, library);
+        var resolution = LaunchPresetResolver.ForProject(library, project, path);
+        var log = LaunchPresetResolver.ResolveLog(library, resolution, profile, path,
             useKnownLogLocation: true);
-        var options = LaunchPresetResolver.BuildChoices(resolution, profile, out _).Where(choice => choice.Verified).ToList();
         var oldPath = task.ScriptPath;
-        var useDefaults = oldPath.Length == 0 && !task.UseArgs && string.IsNullOrWhiteSpace(task.Args)
+        var useDefaults = useEntryDefaults && oldPath.Length == 0 && !task.UseArgs && string.IsNullOrWhiteSpace(task.Args)
                           && task.LaunchPresetId.Length == 0;
+        var primary = useDefaults
+            ? LaunchPresetResolver.Primary(LaunchPresetResolver.BuildChoices(resolution, profile, out _)
+                .Where(choice => choice.Verified).ToList())
+            : null;
         var previous = _suppressExternalLogEvents;
         _suppressExternalLogEvents = true;
         try
         {
             task.ScriptPath = path;
-            if (useDefaults && LaunchPresetResolver.Primary(options) is { } primary)
+            if (primary is not null)
             {
-                LaunchPresetResolver.Apply(primary, task, applyRecommended: true, log, LaunchPresetStore.Library.Rev);
+                LaunchPresetResolver.Apply(primary, task, applyRecommended: true, log, library.Rev);
             }
             else if (oldPath.Length == 0 || task.ExternalLogPresetId.Length > 0)
             {
-                LaunchPresetResolver.ApplyLog(task, log, LaunchPresetStore.Library.Rev, clearMissingDirectory: true);
+                LaunchPresetResolver.ApplyLog(task, log, library.Rev, clearMissingDirectory: true);
             }
         }
         finally
@@ -429,7 +552,8 @@ public sealed partial class TasksPage
 
     private async Task TransferScriptAsync()
     {
-        if (App.MainWindow is not { } window || VM.SelectedTask is not { } task || FindScriptProject(task) is not { } project
+        var library = LaunchPresetStore.Library;
+        if (App.MainWindow is not { } window || VM.SelectedTask is not { } task || FindScriptProject(task, library) is not { } project
             || !VM.CanEdit || _scriptTransfer is not null || _scriptFolderTask is not null) return;
 
         var update = task.HasScriptPath;
@@ -439,6 +563,13 @@ public sealed partial class TasksPage
         if (remote || !tryMirror && !update && ScriptPackageService.GetSource(project) is null)
         {
             OpenScriptDownloadPage(upstreamPage);
+            return;
+        }
+        if (update && project.Id == "okap")
+        {
+            await OfferScriptDownloadPageAsync(upstreamPage,
+                "请按当前使用的区服和包型选择更新包。使用 ok-ap.cmd 时请选择同区服的便携包。",
+                "选择 ok-ap 更新包");
             return;
         }
 
@@ -455,7 +586,9 @@ public sealed partial class TasksPage
         var keepDownload = false;
         var stage = "";
         var installedText = string.Empty;
-        bool CanContinue() => CanSetScriptPath(task, channelId) && task.ScriptPath == originalPath && !ScriptRunsOnRemoteHost(task);
+        bool CanContinue() => !token.IsCancellationRequested && CanSetScriptPath(task, channelId)
+            && task.ScriptPath == originalPath && string.Equals(task.ScriptProjectId, project.Id, StringComparison.OrdinalIgnoreCase)
+            && !ScriptRunsOnRemoteHost(task);
 
         try
         {
@@ -569,8 +702,9 @@ public sealed partial class TasksPage
                 if (installedEntry is not null)
                 {
                     const string archiveDescription = "压缩包会覆盖原目录中的同名文件，任务启动路径保持不变。";
-                    var updateDescription = viaMirror ? $"{archiveDescription}安装包保存后可手动运行。"
-                        : package!.IsArchive ? archiveDescription : "安装包将保存到现有脚本目录，可手动运行。";
+                    const string installerDescription = "安装包将保存到现有脚本目录，下载后可打开并手动安装。";
+                    var updateDescription = viaMirror ? $"{archiveDescription}{installerDescription}"
+                        : package!.IsArchive ? archiveDescription : installerDescription;
                     var sourceDescription = !viaMirror && mirrorError is not null ? $"{versionSource}（{mirrorError}）" : versionSource;
                     var confirmation = await ShowScriptPackageDialogAsync($"下载 {project.Name} {availableVersion}",
                         $"{installedText}\n来源 · {sourceDescription}\n{updateDescription}\n现有启动路径 · {installedEntry}",
@@ -648,25 +782,34 @@ public sealed partial class TasksPage
             VM.AppendLog($"[脚本] {project.Name} · 已从{versionSource}下载 {package.Version}。");
             if (!package.IsArchive)
             {
+                if (!package.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || !ScriptPackageService.IsWindowsExecutable(download))
+                    throw new IOException("下载的安装包格式无效。");
                 var target = AvailableDownloadPath(folder, package.Name);
                 File.Move(download, target);
-                var installHint = update
-                    ? "请运行安装包。若安装位置有变化，可在第三列更换目录。"
-                    : "安装完成后在第三列选择脚本目录。";
-                var resultAction = await ShowScriptPackageDialogAsync("安装包已下载",
-                    $"{installHint}\n{target}", closeText: "关闭", primaryText: "打开保存目录");
-                await DialogHelper.ToUiThreadAsync(window);
-                if (resultAction == ContentDialogResult.Primary) VM.OpenDirectory(folder);
+                download = null;
+                await ShowManualScriptInstallationAsync(window, target, folder, update, CanContinue);
                 return;
             }
 
             ReportScriptTransfer("正在解压并检查脚本入口…");
             var extracted = Path.Combine(stage, "extracted");
             var entries = await ScriptPackageService.ExtractAsync(project, package, download, extracted, token,
-                writeVersionMarker: !update);
+                writeVersionMarker: !update, library: library);
             await DialogHelper.ToUiThreadAsync(window);
             token.ThrowIfCancellationRequested();
             if (!CanContinue()) return;
+
+            var singleInstaller = entries.Count == 0
+                ? await Task.Run(() => ScriptPackageService.FindSingleInstaller(project, extracted), token) : null;
+            await DialogHelper.ToUiThreadAsync(window);
+            if (!CanContinue()) return;
+            if (singleInstaller is not null)
+            {
+                var target = AvailableDownloadPath(folder, Path.GetFileName(singleInstaller));
+                File.Move(singleInstaller, target);
+                await ShowManualScriptInstallationAsync(window, target, folder, update, CanContinue);
+                return;
+            }
 
             if (installedEntry is not null)
             {
@@ -707,7 +850,7 @@ public sealed partial class TasksPage
                 var destination = AvailableDownloadPath(folder, Path.GetFileNameWithoutExtension(package.Name));
                 var relativeEntry = Path.GetRelativePath(extracted, path);
                 Directory.Move(extracted, destination);
-                SetCatalogScriptPath(task, project, Path.Combine(destination, relativeEntry));
+                SetCatalogScriptPath(task, library, project, Path.Combine(destination, relativeEntry));
             }
         }
         catch (OperationCanceledException)
@@ -758,6 +901,68 @@ public sealed partial class TasksPage
             _scriptTransfer = null;
             _scriptTransferTask = null;
             if (_isPageLoaded) RefreshScriptSummary(VM.SelectedTask);
+        }
+    }
+
+    private async Task ShowManualScriptInstallationAsync(Window window, string installerPath,
+        string directory, bool update, Func<bool> canContinue)
+    {
+        var instructions = update
+            ? "请手动打开安装包，在安装向导中选择原安装目录。如果更换了位置，安装后请重新绑定启动文件。"
+            : "请手动打开安装包，在安装向导中选择安装目录。安装完成后回到 Yomori 绑定启动文件。";
+        var directoryText = new TextBlock { Text = directory, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+        var copy = new Button { Content = "复制目录" };
+        var clipboardStatus = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        AutomationProperties.SetLiveSetting(clipboardStatus, AutomationLiveSetting.Polite);
+        copy.Click += (_, _) =>
+        {
+            try
+            {
+                var data = new DataPackage();
+                data.SetText(directory);
+                Clipboard.SetContent(data);
+                clipboardStatus.Text = "安装目录已复制。";
+            }
+            catch (Exception ex)
+            {
+                clipboardStatus.Text = "复制失败，可选中上方路径手动复制。";
+                VM.AppendLog($"[脚本] 无法复制安装目录：{ex.Message}");
+            }
+        };
+
+        var content = new StackPanel { Spacing = 8 };
+        content.Children.Add(new TextBlock { Text = instructions, TextWrapping = TextWrapping.Wrap });
+        content.Children.Add(new TextBlock { Text = update ? "原安装目录" : "建议安装目录" });
+        content.Children.Add(directoryText);
+        content.Children.Add(copy);
+        content.Children.Add(clipboardStatus);
+        var action = await DialogHelper.ShowAsync(new ContentDialog
+        {
+            Title = "安装包已下载，需要手动安装",
+            Content = content,
+            PrimaryButtonText = "打开安装包",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close,
+            Style = (Style)Resources["ScriptCatalogDialogStyle"],
+        });
+        await DialogHelper.ToUiThreadAsync(window);
+        if (action != ContentDialogResult.Primary || !canContinue()) return;
+
+        try
+        {
+            if (!File.Exists(installerPath)) throw new FileNotFoundException("找不到已下载的安装包，文件可能已移动。");
+            if (!ScriptPackageService.IsWindowsExecutable(installerPath)) throw new IOException("安装包无法读取或格式无效。");
+            using var process = Process.Start(new ProcessStartInfo(installerPath)
+            {
+                UseShellExecute = true,
+                WorkingDirectory = Path.GetDirectoryName(installerPath)!,
+            });
+        }
+        catch (Exception ex)
+        {
+            var detail = ex is Win32Exception { NativeErrorCode: 1223 } ? "已取消打开安装包。" : ex.Message;
+            VM.AppendLog($"[脚本] 未能打开安装包：{detail}");
+            await ShowScriptPackageDialogAsync("未能打开安装包", $"{detail}\n安装包路径 · {installerPath}");
         }
     }
 

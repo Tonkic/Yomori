@@ -27,18 +27,10 @@ public sealed partial class SettingsPage : Page
 
     /// <summary>上一次「检查更新」的结果，用来决定「前往下载」按钮指哪儿。</summary>
     private GitHubRelease? _latestRelease;
+    private AppNotification? _latestUpdateNotification;
 
     /// <summary>最近一次 RDP 解锁只读检测的结果；「查看诊断」按它出文本，不再重新跑一遍检测。</summary>
     private RdpUnlockSnapshot? _rdpSnapshot;
-
-    /// <summary>用户手动指定的安装包路径；空串表示按官方发布下载。</summary>
-    private string _rdpManualInstaller = "";
-
-    /// <summary>
-    /// 用户在「指定 INI」里粘贴的补丁段文本。点「写入 INI」时已就地合并落盘；
-    /// 这里再留一份，是为了解锁流程里的安装器覆盖 rdpwrap.ini 之后能重新合并回来。
-    /// </summary>
-    private string _rdpManualIniText = "";
 
     /// <summary>上一次修改操作的完整报告（含逐步现场）。「查看诊断」优先把它带出来。</summary>
     private string _rdpLastReport = "";
@@ -315,10 +307,19 @@ public sealed partial class SettingsPage : Page
             // 单例 VM：页面切换时解绑，别把本页的控件留在订阅链上
             VM.PropertyChanged -= OnReadinessPropertyChanged;
             GlassEffectSettings.LevelChanged -= SyncCardGlassFromExternal;
+            ScriptAdaptationUpdates.Changed -= OnScriptAdaptationChanged;
+            if (_latestUpdateNotification is { } update)
+            {
+                update.PropertyChanged -= OnUpdateNotificationChanged;
+            }
         };
         Loaded += async (_, _) =>
         {
             _unloaded = false;
+            ScriptAdaptationUpdates.Changed -= OnScriptAdaptationChanged;
+            ScriptAdaptationUpdates.Changed += OnScriptAdaptationChanged;
+            SetUpdateNotification(_latestUpdateNotification);
+            RefreshScriptAdaptationStatus();
             // 测试版构建在 OnLaunched 里自动拉起采集；等它结束再同步开关，显示才不会骗人。
             if (DiagnosticWatchdog.StartupTask is { } startup)
             {
@@ -1660,6 +1661,43 @@ public sealed partial class SettingsPage : Page
         return true;
     }
 
+    private bool _checkingScriptAdaptation;
+
+    private void OnScriptAdaptationChanged() => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (!_unloaded) RefreshScriptAdaptationStatus();
+    });
+
+    private void RefreshScriptAdaptationStatus()
+    {
+        ScriptAdaptationVersionText.Text = $"脚本适配 v{LaunchPresetStore.Library.Rev}";
+        var configured = ScriptAdaptationUpdates.IsConfigured;
+        CheckScriptAdaptationButton.IsEnabled = configured && !_checkingScriptAdaptation;
+        ScriptAdaptationStatusText.Text = _checkingScriptAdaptation ? "正在检查…"
+            : ScriptAdaptationUpdates.LastResult is { Length: > 0 } result ? result
+            : configured ? "启动参数、日志建议和脚本目录可以独立更新。" : "当前构建使用内置脚本适配。";
+    }
+
+    private async void OnCheckScriptAdaptation(object sender, RoutedEventArgs e)
+    {
+        var queue = DispatcherQueue;
+        _checkingScriptAdaptation = true;
+        RefreshScriptAdaptationStatus();
+        try
+        {
+            var result = await ScriptAdaptationUpdates.CheckAsync(UpdateNetworkSettings.FromConfig(VM.Config));
+            queue.TryEnqueue(() => VM.AppendLog($"[脚本适配] {result}"));
+        }
+        finally
+        {
+            queue.TryEnqueue(() =>
+            {
+                _checkingScriptAdaptation = false;
+                if (!_unloaded) RefreshScriptAdaptationStatus();
+            });
+        }
+    }
+
     // 下载节点不再在设置页配置：改为解锁流程里的测速选节点弹窗（RdpNodePickerDialog）。
 
     /// <summary>
@@ -1687,7 +1725,10 @@ public sealed partial class SettingsPage : Page
             RunOnUi(queue, () =>
             {
                 SetUpdateBusy(false);
-                ShowUpdateResult(result);
+                if (string.Equals(channel, UpdateChannels.Normalize(VM.Config.UpdateChannel), StringComparison.Ordinal))
+                {
+                    ShowUpdateResult(result, channel);
+                }
             });
         }
         catch (Exception ex)
@@ -1697,7 +1738,11 @@ public sealed partial class SettingsPage : Page
             RunOnUi(queue, () =>
             {
                 SetUpdateBusy(false);
-                _latestRelease = null;
+                if (!string.Equals(channel, UpdateChannels.Normalize(VM.Config.UpdateChannel), StringComparison.Ordinal))
+                {
+                    return;
+                }
+
                 UpdateResultText.Text = $"检查更新时出错：{detail}";
                 UpdateResultBar.Title = "检查更新失败";
                 UpdateResultBar.Severity = InfoBarSeverity.Error;
@@ -1732,7 +1777,7 @@ public sealed partial class SettingsPage : Page
     }
 
     /// <summary>把检查结果画进 InfoBar，并把「前往下载」指向这一份发布。</summary>
-    private void ShowUpdateResult(UpdateCheckResult result)
+    private void ShowUpdateResult(UpdateCheckResult result, string channel)
     {
         _latestRelease = result.Latest;
         VM.AppendLog(result.LogLine);
@@ -1764,23 +1809,20 @@ public sealed partial class SettingsPage : Page
             _ => "检查更新失败",
         };
 
-        // 「前往下载」只在这份发布真有下载页时才露出来
-        UpdateDownloadButton.Visibility = result.Latest is { } latest && latest.PageUrl.Length > 0
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-        UpdateInstallerButton.Visibility = result is { Status: UpdateCheckStatus.UpdateAvailable,
-            Latest.SetupUrl.Length: > 0 } ? Visibility.Visible : Visibility.Collapsed;
-
-        UpdateResultBar.IsOpen = true;
-
-        // 手动检查命中新版本时，铃铛里也要有和启动检查**同一套**通知：
-        // InfoBar 一离开设置页就没了，而「有新版本可装」这件事得能一直看到、能直接点开下。
-        // 共用 VM.NotifyUpdateAvailable 而不是在这里另写一份文案，两边才不会慢慢走散。
         if (result.Status == UpdateCheckStatus.UpdateAvailable && result.Latest is { } found)
         {
-            VM.NotifyUpdateAvailable(found);
+            SetUpdateNotification(VM.PublishUpdateNotification(found, channel));
             VM.AppendLog($"[更新检查] 已在通知中心挂上「发现新版本 {found.Version}」。");
         }
+
+        UpdateDetailsButton.Visibility = _latestUpdateNotification is null ? Visibility.Collapsed : Visibility.Visible;
+        UpdateInstallerButton.Visibility = _latestUpdateNotification is not null && result.Latest is { SetupUrl.Length: > 0 }
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        UpdateDownloadButton.Visibility = result.Latest is { PageUrl.Length: > 0 }
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        UpdateResultBar.IsOpen = true;
     }
 
     /// <summary>
@@ -1817,16 +1859,90 @@ public sealed partial class SettingsPage : Page
     private void HideUpdateResult()
     {
         _latestRelease = null;
+        SetUpdateNotification(null);
         UpdateResultBar.IsOpen = false;
+        UpdateDetailsButton.Visibility = Visibility.Collapsed;
         UpdateInstallerButton.Visibility = Visibility.Collapsed;
         UpdateDownloadButton.Visibility = Visibility.Collapsed;
     }
 
-    private void OnDownloadUpdateInstaller(object sender, RoutedEventArgs e)
+    private AppNotification? GetUpdateNotification()
     {
-        if (_latestRelease is { } release)
+        if (_latestRelease is not { } release || _latestUpdateNotification is not { Update: { } update } item)
         {
-            _ = VM.DownloadUpdateInstallerAsync(release);
+            return null;
+        }
+
+        if (!item.HasProgress && item.DownloadedFile.Length == 0 && !VM.Notifications.Items.Contains(item))
+        {
+            SetUpdateNotification(VM.PublishUpdateNotification(release, update.Channel));
+        }
+
+        return _latestUpdateNotification;
+    }
+
+    private void SetUpdateNotification(AppNotification? item)
+    {
+        if (_latestUpdateNotification is { } previous)
+        {
+            previous.PropertyChanged -= OnUpdateNotificationChanged;
+        }
+
+        _latestUpdateNotification = item;
+        if (!_unloaded && item is not null)
+        {
+            item.PropertyChanged += OnUpdateNotificationChanged;
+        }
+
+        RefreshUpdateDownloadProgress();
+    }
+
+    private void OnUpdateNotificationChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is nameof(AppNotification.Progress) or nameof(AppNotification.DownloadStatus)
+            or nameof(AppNotification.DownloadedFile))
+        {
+            RefreshUpdateDownloadProgress();
+        }
+    }
+
+    private void RefreshUpdateDownloadProgress()
+    {
+        if (_unloaded)
+        {
+            return;
+        }
+
+        var item = _latestUpdateNotification;
+        var downloading = item?.HasProgress == true;
+        UpdateInstallerButton.Content = item switch
+        {
+            { HasProgress: true } => "正在下载…",
+            { DownloadedFile.Length: > 0 } completed when MainViewModel.IsInstaller(completed.DownloadedFile) => "退出并更新",
+            { DownloadedFile.Length: > 0 } => "打开所在文件夹",
+            _ => "下载安装包",
+        };
+        UpdateInstallerButton.IsEnabled = !downloading;
+        UpdatePackageProgress.Value = item?.ProgressValue ?? 0;
+        UpdatePackageProgress.IsIndeterminate = item?.IsProgressIndeterminate == true;
+        UpdatePackageProgress.Visibility = downloading ? Visibility.Visible : Visibility.Collapsed;
+        UpdatePackageStatus.Text = item?.DownloadStatus ?? string.Empty;
+        UpdatePackageStatus.Visibility = UpdatePackageStatus.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async void OnOpenUpdateDetails(object sender, RoutedEventArgs e)
+    {
+        if (GetUpdateNotification() is { } item)
+        {
+            await Controls.NotificationDetailsView.ShowDialogAsync(XamlRoot, item);
+        }
+    }
+
+    private void OnUpdateInstallerClicked(object sender, RoutedEventArgs e)
+    {
+        if (GetUpdateNotification() is { HasProgress: false } item)
+        {
+            _ = VM.ExecuteNotificationActionAsync(item);
         }
     }
 
@@ -2211,11 +2327,11 @@ public sealed partial class SettingsPage : Page
     /// 而这里改的是 TextBlock.Text / Children，跨线程就是 RPC_E_WRONG_THREAD + 掀进程。
     /// <para>检测器自己不抛异常，catch 只是兜底；兜底时也要把按钮恢复可点，那是用户唯一的重试入口。</para>
     /// </remarks>
-    private async Task RefreshRdpSectionAsync(bool announce)
+    private async Task<RdpUnlockSnapshot?> RefreshRdpSectionAsync(bool announce)
     {
         if (_rdpDetecting || _rdpBusy)
         {
-            return;
+            return null;
         }
 
         _rdpDetecting = true;
@@ -2234,6 +2350,11 @@ public sealed partial class SettingsPage : Page
                     return;
                 }
 
+                if (announce || _rdpSnapshot is null || !snapshot.MatchesIniTarget(_rdpSnapshot))
+                {
+                    RdpSupplementIniButton.Visibility = Visibility.Collapsed;
+                }
+
                 _rdpSnapshot = snapshot;
 
                 // 先放开 detecting 再刷按钮：UpdateRdpButtonStates 会读这个标志，
@@ -2249,6 +2370,7 @@ public sealed partial class SettingsPage : Page
                     SetRdpAction(line);
                 }
             });
+            return snapshot;
         }
         catch (Exception ex)
         {
@@ -2261,11 +2383,13 @@ public sealed partial class SettingsPage : Page
                 }
 
                 _rdpDetecting = false;
+                RdpSupplementIniButton.Visibility = Visibility.Collapsed;
                 SetRdpBusy(false);
                 RdpProbeSummaryText.Text = $"检测失败：{detail}";
                 VM.AppendLog($"[RDP 解锁] 检测异常：{detail}");
                 SetRdpAction($"检测失败：{detail}");
             });
+            return null;
         }
         finally
         {
@@ -2314,23 +2438,13 @@ public sealed partial class SettingsPage : Page
         RdpRestoreRegistryButton.IsEnabled = !busy && hasBaseline;
         RdpBackupButton.IsEnabled = !busy && hasAnyTransaction;
         RdpDiagnoseButton.IsEnabled = !busy && _rdpSnapshot is not null;
-        RdpPickInstallerButton.IsEnabled = !busy;
         RdpPickIniButton.IsEnabled = !busy;
+        RdpSupplementIniButton.IsEnabled = !busy;
 
         // 令牌按钮不跟着 RDP 忙闲走：令牌区已挪进「开发者」卡，和解锁流程没有关系。
     }
 
-    /// <summary>
-    /// 「指定 INI」：粘贴社区在 rdpwrap issues 里针对当前系统版本贴出的补丁段，
-    /// 程序按段名合并写入本机 rdpwrap.ini。
-    /// </summary>
-    /// <remarks>
-    /// <para>2026-11-07 从「选本地 .ini 文件」改成「粘贴配置文本」：社区适配新版本时给的是
-    /// 两三段补丁配置，不是完整 ini。整份替换会抹掉 <c>[Main]</c>/<c>Updated=</c>/<c>[PatchCodes]</c>，
-    /// 所以服务层按段名 upsert（见 <see cref="RdpIniMerge"/>）。</para>
-    /// <para>对话框走 <see cref="DialogHelper.ShowAsync"/> 单入口；写入复用
-    /// <see cref="RunRdpOperationAsync"/> 的后台线程 + 结果条框架，UI 线程不碰文件与服务停启。</para>
-    /// </remarks>
+    /// <summary>提交手工 INI 后直接启用组件或更新已安装的配置。</summary>
     private async void OnRdpPickIni(object sender, RoutedEventArgs e)
     {
         if (_rdpBusy || _rdpDetecting)
@@ -2338,8 +2452,80 @@ public sealed partial class SettingsPage : Page
             return;
         }
 
+        var queue = DispatcherQueue;
+        var previousTarget = ReferenceEquals(sender, RdpSupplementIniButton) ? _rdpSnapshot : null;
+        var snapshot = await RefreshRdpSectionAsync(announce: false);
+        if (snapshot is null || _unloaded)
+        {
+            return;
+        }
+
+        if (previousTarget is not null && !snapshot.MatchesIniTarget(previousTarget))
+        {
+            SetRdpAction("远程桌面服务配置或系统版本已变化。请按当前状态重新打开 INI 配置窗口。");
+            return;
+        }
+
+        if (snapshot.WrapperState is not (RdpWrapperState.NotInstalled or RdpWrapperState.Installed)
+            || snapshot.TermsrvVersion.Length == 0)
+        {
+            SetRdpAction(snapshot.WrapperState == RdpWrapperState.ThirdParty
+                ? "远程桌面服务已被第三方组件接管，无法应用 INI 配置。"
+                : "无法确认远程桌面服务配置或系统版本，请查看诊断。");
+            return;
+        }
+
+        var network = UpdateNetworkSettings.FromConfig(VM.Config);
+        var text = await RunOnUiAsync(queue, () => ShowRdpIniDialogAsync(snapshot));
+        if (string.IsNullOrWhiteSpace(text) || _unloaded || _rdpDetecting)
+        {
+            return;
+        }
+
+        var firstInstall = snapshot.WrapperState == RdpWrapperState.NotInstalled;
+        await RunRdpOperationAsync(firstInstall ? "解锁 RDP" : "应用 INI 配置", (progress, token) =>
+        {
+            var validation = RdpIniMerge.ValidateSubmitted(text, snapshot.TermsrvVersion);
+            if (!validation.Ok)
+            {
+                return Task.FromResult(new RdpOperationResult
+                {
+                    Summary = validation.Message,
+                    Final = snapshot,
+                    Steps = new[]
+                    {
+                        new RdpStepRecord
+                        {
+                            Key = "ini-required",
+                            Title = "校验配置文本",
+                            Outcome = RdpStepOutcome.Fail,
+                            Detail = validation.Message,
+                        },
+                    },
+                });
+            }
+
+            return firstInstall
+                ? RdpUnlockService.UnlockAsync(new RdpUnlockRequest
+                {
+                    ManualIniText = text,
+                    UpdateIni = false,
+                    ExpectedIniTarget = snapshot,
+                }, network, progress, token)
+                : RdpUnlockService.ApplyManualIniAsync(text, progress, token, snapshot);
+        });
+    }
+
+    private async Task<string?> ShowRdpIniDialogAsync(RdpUnlockSnapshot snapshot)
+    {
+        if (_unloaded || _rdpBusy || _rdpDetecting)
+        {
+            return null;
+        }
+
         const string issuesUrl = "https://github.com/stascorp/rdpwrap/issues";
-        var version = _rdpSnapshot?.TermsrvVersion ?? "";
+        var version = snapshot.TermsrvVersion;
+        var firstInstall = snapshot.WrapperState == RdpWrapperState.NotInstalled;
 
         var box = new TextBox
         {
@@ -2350,12 +2536,7 @@ public sealed partial class SettingsPage : Page
             MinHeight = 240,
             MaxHeight = 320,
             IsSpellCheckEnabled = false,
-            PlaceholderText = "[10.0.26100.9818]" + Environment.NewLine
-                + "SingleUserPatch.x64=1" + Environment.NewLine
-                + "SingleUserOffset.x64=AC5DB" + Environment.NewLine
-                + "..." + Environment.NewLine
-                + "[10.0.26100.9818-SLInit]" + Environment.NewLine
-                + "bInitialized.x64=135350",
+            PlaceholderText = $"在这里粘贴包含 [{version}] 段的 INI 配置",
         };
 
         var latest = new Button { Content = "获取最新", HorizontalAlignment = HorizontalAlignment.Left };
@@ -2383,16 +2564,16 @@ public sealed partial class SettingsPage : Page
         panel.Children.Add(latest);
         panel.Children.Add(new TextBlock
         {
-            Text = "社区还没适配本机系统版本时，在这里粘贴针对该版本的补丁段；程序按段名合并写入 rdpwrap.ini，不会覆盖其它段。",
+            Text = firstInstall
+                ? "应用后将启用随包 RDP Wrapper，并配置本机远程桌面。操作可能重启远程桌面服务并断开现有远程会话。"
+                : "应用后将合并 INI 配置。操作可能重启远程桌面服务并断开现有远程会话。",
             TextWrapping = TextWrapping.Wrap,
             FontSize = 12,
             Opacity = 0.7,
         });
         panel.Children.Add(new TextBlock
         {
-            Text = version.Length > 0
-                ? $"本机 termsrv.dll 版本：{version}（配置里必须有 [{version}] 段）"
-                : "本机 termsrv.dll 版本：读不到（此时只写入、不重启服务）",
+            Text = $"本机 termsrv.dll 版本为 {version}。请粘贴包含 [{version}] 段的配置。",
             TextWrapping = TextWrapping.Wrap,
             FontSize = 12,
             Opacity = 0.7,
@@ -2403,64 +2584,16 @@ public sealed partial class SettingsPage : Page
         {
             Title = "指定 INI 配置",
             Content = panel,
-            PrimaryButtonText = "写入 INI",
+            PrimaryButtonText = firstInstall ? "应用并解锁" : "应用 INI 配置",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close,
             IsPrimaryButtonEnabled = false,
         };
 
+        string? submittedText = null;
         box.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(box.Text);
-
-        if (await DialogHelper.ShowAsync(dialog) != ContentDialogResult.Primary)
-        {
-            return;
-        }
-
-        var text = box.Text;
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            return;
-        }
-
-        _rdpManualIniText = text;
-
-        // 只有「段名与本机版本一致」时服务层才重启 TermService；重启会断开当前远控会话。
-        await RunRdpOperationAsync("写入 INI 配置",
-            (progress, token) => RdpUnlockService.ApplyManualIniAsync(text, progress, token));
-    }
-
-    /// <summary>
-    /// 指定本地安装包：GitHub 附件在国内网络常被拦成网页，这时让用户自己下一个交给程序。
-    /// </summary>
-    /// <remarks>
-    /// 选完不立刻安装 —— 装系统组件是重动作，要用户在确认窗口里看到「会用什么、从哪来」。
-    /// 所以这里只记路径并把状态写到操作行，下次点「解锁 RDP」才用它。
-    /// </remarks>
-    private async void OnRdpPickInstaller(object sender, RoutedEventArgs e)
-    {
-        if (_rdpBusy || _rdpDetecting)
-        {
-            return;
-        }
-
-        var path = await DialogHelper.PickOpenFileAsync(("可执行文件", ".exe"));
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            return;
-        }
-
-        var pe = RdpToolDownloader.InspectPe(path);
-        if (!pe.IsPe)
-        {
-            // 用户选错文件是常事（选成网页另存的 .exe、选成压缩包），必须当场说清楚
-            _rdpManualInstaller = "";
-            SetRdpAction($"这个文件用不了：{Path.GetFileName(path)} {pe.ProblemText}");
-            return;
-        }
-
-        _rdpManualInstaller = path;
-        SetRdpAction($"已指定安装包：{Path.GetFileName(path)}（{new FileInfo(path).Length} 字节，架构 {pe.MachineName}）。"
-                     + "下次点「解锁 RDP」将直接使用它，不再下载。");
+        dialog.PrimaryButtonClick += (_, _) => submittedText = box.Text;
+        return await DialogHelper.ShowAsync(dialog) == ContentDialogResult.Primary ? submittedText : null;
     }
 
     /// <summary>
@@ -2476,7 +2609,7 @@ public sealed partial class SettingsPage : Page
         RdpProbeRows.Children.Clear();
         foreach (var item in snapshot.Items)
         {
-            RdpProbeRows.Children.Add(BuildProbeRow(item));
+            RdpProbeRows.Children.Add(BuildProbeRow(item, snapshot.WrapperState));
         }
 
         RdpProbeSummaryText.Text = RdpUnlockDiagnostics.FormatSummaryLine(snapshot);
@@ -2500,8 +2633,16 @@ public sealed partial class SettingsPage : Page
         RdpProbeDetailText.Text = string.Join("　·　", details);
     }
 
-    private static FrameworkElement BuildProbeRow(RdpProbeItem item)
+    private static FrameworkElement BuildProbeRow(RdpProbeItem item, RdpWrapperState wrapperState)
     {
+        var (statusText, displayLevel) = (item.Key, wrapperState, item.Level) switch
+        {
+            ("wrapper", RdpWrapperState.NotInstalled, _) => ("解锁状态 · 未启用", RdpProbeLevel.Unknown),
+            ("wrapper", RdpWrapperState.Installed, RdpProbeLevel.Pass) => ("解锁状态 · 组件已安装", item.Level),
+            ("wrapper", RdpWrapperState.Installed, RdpProbeLevel.Warn) => ("解锁状态 · 组件文件缺失", item.Level),
+            _ => ($"{item.Title}　{item.StateText}（{RdpProbeText.LevelLabel(item.Level)}）", item.Level),
+        };
+
         var row = new Grid { ColumnSpacing = 8 };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -2511,7 +2652,7 @@ public sealed partial class SettingsPage : Page
             Width = 8,
             Height = 8,
             CornerRadius = new CornerRadius(4),
-            Background = LevelBrush(item.Level),
+            Background = LevelBrush(displayLevel),
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(2, 7, 0, 0),
@@ -2522,7 +2663,7 @@ public sealed partial class SettingsPage : Page
 
         stack.Children.Add(new TextBlock
         {
-            Text = $"{item.Title}　{item.StateText}（{RdpProbeText.LevelLabel(item.Level)}）",
+            Text = statusText,
             FontSize = 13,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             TextWrapping = TextWrapping.Wrap,
@@ -2679,34 +2820,21 @@ public sealed partial class SettingsPage : Page
 
         // 对话框必须在界面线程上创建（见 RunOnUiAsync 的说明），而这里已经在 await 之后
         var queue = DispatcherQueue;
-        var needDownload = _rdpSnapshot?.WrapperState != RdpWrapperState.Installed;
+        var firstInstall = _rdpSnapshot?.WrapperState == RdpWrapperState.NotInstalled;
 
-        if (!await RunOnUiAsync(queue, () => ConfirmUnlockRiskAsync(needDownload)))
+        if (!await RunOnUiAsync(queue, () => ConfirmUnlockRiskAsync(firstInstall)))
         {
             return;
-        }
-
-        // ---- 2. 下载前的人肉确认（计划书 3.2）----
-        var antivirusConfirmed = false;
-        if (needDownload)
-        {
-            if (!await RunOnUiAsync(queue, ConfirmAntivirusAsync))
-            {
-                SetRdpAction("已取消：没有下载任何东西，也没有改动系统。");
-                return;
-            }
-
-            antivirusConfirmed = true;
         }
 
         var network = UpdateNetworkSettings.FromConfig(VM.Config);
         var savedPrefix = VM.Config.RdpAccelerationPrefix;
 
-        // ---- 3. 选择下载节点：两个确认弹窗都过完才弹 ----
         RdpAccelerationSettings acceleration;
-        if (!needDownload && _rdpSnapshot?.IniState == RdpSupportState.FullySupported)
+        if (firstInstall || _rdpSnapshot is not { WrapperState: RdpWrapperState.Installed }
+            || RdpBundledWrapper.IsManagedPath(_rdpSnapshot.ServiceDllPath)
+            || _rdpSnapshot.IniState == RdpSupportState.FullySupported)
         {
-            // 本轮既不需要下载组件、INI 也已覆盖当前版本：不打扰用户
             acceleration = RdpAccelerationSettings.Disabled;
         }
         else
@@ -2746,9 +2874,6 @@ public sealed partial class SettingsPage : Page
 
         var request = new RdpUnlockRequest
         {
-            AntivirusConfirmed = antivirusConfirmed,
-            ManualInstallerPath = _rdpManualInstaller,
-            ManualIniText = _rdpManualIniText,
             Acceleration = acceleration,
         };
 
@@ -2843,23 +2968,23 @@ public sealed partial class SettingsPage : Page
             return;
         }
 
-        var antivirusConfirmed = false;
+        var allowDownload = false;
         if (!hasLocalTool)
         {
-            if (!await RunOnUiAsync(DispatcherQueue, ConfirmAntivirusAsync))
+            if (!await RunOnUiAsync(DispatcherQueue, ConfirmLegacyUninstallerDownloadAsync))
             {
                 SetRdpAction("已取消：没有下载任何东西，也没有改动系统。");
                 return;
             }
 
-            antivirusConfirmed = true;
+            allowDownload = true;
         }
 
         // 卸载不弹测速界面：沿用已保存的自定义节点，其余交给内置候选轮换兜底。
         // 同样走 network 里的代理设置。
         var request = new RdpUninstallRequest
         {
-            AntivirusConfirmed = antivirusConfirmed,
+            AllowDownload = allowDownload,
             Acceleration = new RdpAccelerationSettings(true, VM.Config.RdpAccelerationPrefix),
         };
         var network = UpdateNetworkSettings.FromConfig(VM.Config);
@@ -2971,29 +3096,20 @@ public sealed partial class SettingsPage : Page
         await RefreshRdpSectionAsync(announce: false);
     }
 
-    private async Task<bool> ConfirmUnlockRiskAsync(bool needDownload)
+    private async Task<bool> ConfirmUnlockRiskAsync(bool firstInstall)
     {
         var scope = new System.Text.StringBuilder();
-        scope.AppendLine("这个操作会修改本机系统：");
-        scope.AppendLine("1. " + (needDownload ? "下载并安装第三方 RDP Wrapper 解锁组件" : "复用本机已有的解锁组件（不重装）"));
-        scope.AppendLine("2. 修改注册表：HKLM\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server 的 fDenyTSConnections 改为 0");
-        scope.AppendLine("3. 修改注册表：fSingleSessionPerUser 改为 1（本机键；若策略键里已有该值也一并改为 1）");
-        scope.AppendLine("   这一项让同一账户只保留一条会话 —— 不设它，每连一次就会多一条「已断开」的历史会话。");
-        scope.AppendLine("4. 更新本机 rdpwrap.ini（需要联网；下载会走设置里配的更新代理）");
-        scope.AppendLine("5. 重启 Remote Desktop Services（TermService）");
+        scope.AppendLine(firstInstall
+            ? "Yomori 会启用随包 RDP Wrapper，并设置本机允许远程桌面连接、每个账户保留一个会话。"
+            : "Yomori 会检查已安装的 RDP Wrapper 和当前 Windows 构建的 INI 配置。");
+        scope.AppendLine("如果缺少适配，会通过设置中的更新代理同步 INI。");
+        scope.AppendLine("应用变更可能重启远程桌面服务并断开现有远程会话。请先保存正在进行的工作。");
         scope.AppendLine();
-        scope.AppendLine("风险：");
-        scope.AppendLine("· 精简版系统上可能无效；");
-        scope.AppendLine("· 重启服务会断开当前所有远程会话，正在跑的任务无法通过注册表备份恢复；");
-        scope.AppendLine("· 卸载不保证能还原成安装前的全部状态。");
-        scope.AppendLine();
-        scope.AppendLine("备份位置：");
-        scope.AppendLine("· " + RdpTransactionStore.RootDir + "\\<事务ID>\\");
-        scope.AppendLine("  内含注册表快照、INI 备份与逐步日志。");
+        scope.AppendLine("操作记录与恢复备份保存在 " + RdpTransactionStore.RootDir + "。");
 
         var dialog = new ContentDialog
         {
-            Title = needDownload ? "解锁 RDP：将下载组件并修改系统" : "解锁 RDP：将修改系统",
+            Title = "确认本机 RDP 解锁",
             Content = new ScrollViewer
             {
                 Content = new TextBlock
@@ -3012,53 +3128,11 @@ public sealed partial class SettingsPage : Page
         return await DialogHelper.ShowAsync(dialog) == ContentDialogResult.Primary;
     }
 
-    /// <summary>
-    /// 下载前的人肉确认（计划书 3.2）。文案是计划书给定的，不要"优化"掉任何一句 ——
-    /// 其中「不检测、不验证也不修改」「取消后不会开始下载」「请及时重新开启防护」都是承诺。
-    /// </summary>
-    private async Task<bool> ConfirmAntivirusAsync()
-    {
-        var check = new CheckBox
-        {
-            Content = "我已确认关闭所有杀毒软件",
-            Margin = new Thickness(0, 8, 0, 0),
-        };
-
-        var panel = new StackPanel { Spacing = 10 };
-        panel.Children.Add(new TextBlock
-        {
-            Text = "此操作将从 RDP Wrapper 官方 Releases 下载最新正式版。"
-                   + "请确认已关闭所有杀毒软件（包括系统自带防护及第三方安全软件）后再点击「继续」。"
-                   + "Yomori 不检测、不验证也不修改杀毒软件状态。取消后不会开始下载。"
-                   + "操作完成、失败或取消后，请及时重新开启安全防护。",
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 13,
-        });
-        panel.Children.Add(new TextBlock
-        {
-            Text = "下载源：" + RdpReleaseResolver.LatestApiUrl,
-            FontSize = 12,
-            Opacity = 0.65,
-            TextWrapping = TextWrapping.Wrap,
-            IsTextSelectionEnabled = true,
-        });
-        panel.Children.Add(check);
-
-        var dialog = new ContentDialog
-        {
-            Title = "下载前确认",
-            Content = panel,
-            PrimaryButtonText = "继续",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Close,
-            IsPrimaryButtonEnabled = false,
-        };
-
-        check.Checked += (_, __) => dialog.IsPrimaryButtonEnabled = true;
-        check.Unchecked += (_, __) => dialog.IsPrimaryButtonEnabled = false;
-
-        return await DialogHelper.ShowAsync(dialog) == ContentDialogResult.Primary;
-    }
+    private async Task<bool> ConfirmLegacyUninstallerDownloadAsync() =>
+        await DialogHelper.ShowMessageAsync(
+            "下载旧版 RDP Wrapper 卸载器",
+            "本机没有可用的旧版卸载器。继续后将尝试从上游发布页获取匹配版本。",
+            closeText: "取消", primaryText: "继续") == ContentDialogResult.Primary;
 
     /// <summary>
     /// 跑一次修改操作并渲染结果。
@@ -3091,6 +3165,7 @@ public sealed partial class SettingsPage : Page
         {
             SetRdpBusy(true);
             RdpResultBar.IsOpen = false;
+            RdpSupplementIniButton.Visibility = Visibility.Collapsed;
         });
 
         var progress = new DispatcherProgress<RdpProgressInfo>(queue, info =>
@@ -3116,8 +3191,8 @@ public sealed partial class SettingsPage : Page
                 }
 
                 _rdpBusy = false;
-                SetRdpBusy(false);
                 RenderRdpOperationResult(title, result);
+                SetRdpBusy(false);
             });
         }
         catch (Exception ex)
@@ -3153,15 +3228,20 @@ public sealed partial class SettingsPage : Page
                 : InfoBarSeverity.Error;
         RdpResultBar.Title = result.Success ? title + "：完成" : title + "：没有全部成功";
         RdpResultBar.Message = result.Summary;
-        RdpResultBar.IsOpen = true;
-
         // 步骤：页面与运行日志都只记短行，完整明细留在「查看诊断」的报告里
         RdpStepsLines.Children.Clear();
+        var needsIni = false;
         foreach (var step in result.Steps)
         {
+            needsIni |= step.Key == "ini-required";
             RdpStepsLines.Children.Add(BuildStepLine(step));
             VM.AppendLog($"[RDP 解锁] {step.BriefLine()}");
         }
+
+        RdpSupplementIniButton.Visibility = !result.Success && needsIni && result.Final is { TermsrvVersion.Length: > 0 }
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        RdpResultBar.IsOpen = true;
 
         RdpStepsTitle.Text = result.Steps.Count > 0
             ? $"执行步骤（{result.Steps.Count} 步）· 明细见「查看诊断」"
@@ -3175,14 +3255,7 @@ public sealed partial class SettingsPage : Page
             RenderRdpSnapshot(result.Final);
         }
 
-        if (result.NeedsProtectionReminder)
-        {
-            SetRdpAction($"提示：本轮下载前您确认关闭过安全软件，请现在重新开启 —— {DateTime.Now:HH:mm:ss}");
-        }
-        else
-        {
-            SetRdpAction($"{title} 结束：{(result.Success ? "成功" : "未全部成功")} —— {DateTime.Now:HH:mm:ss}");
-        }
+        SetRdpAction($"{title} 结束：{(result.Success ? "成功" : "未全部成功")} —— {DateTime.Now:HH:mm:ss}");
 
         VM.AppendLog($"[RDP 解锁] {title}：{(result.Success ? "完成" : "未全部成功")}");
 

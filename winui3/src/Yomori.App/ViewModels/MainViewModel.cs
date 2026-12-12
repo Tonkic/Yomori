@@ -268,74 +268,94 @@ public sealed partial class MainViewModel : ObservableObject
     /// <summary>有没有未读（摇铃铛动画看这个）。</summary>
     public bool HasUnreadNotifications => Notifications.HasUnread;
 
-    /// <summary>把一条通知标为已读，并按它的动作类型打开链接/目录。</summary>
-    /// <remarks>
-    /// 带动作的通知**点过就移除**：动作已经执行（下载已开始、安装器已拉起、浏览器已打开），
-    /// 条目留着只会让人重复点同一个动作。纯提示类（没有动作）只标已读 —— 它代表一条消息，
-    /// 看过了就该在列表里留个痕迹。
-    /// </remarks>
-    public void OpenNotification(AppNotification? item)
+    /// <summary>执行用户在通知详情或设置页明确点击的动作。</summary>
+    public Task ExecuteNotificationActionAsync(AppNotification item)
     {
-        if (item is null)
-        {
-            return;
-        }
-
-        if (!item.HasAction)
-        {
-            Notifications.MarkRead(item);
-            return;
-        }
+        Notifications.MarkRead(item);
 
         try
         {
+            if (item.DownloadedFile is { Length: > 0 } downloadedFile)
+            {
+                if (!File.Exists(downloadedFile))
+                {
+                    item.DownloadedFile = string.Empty;
+                    item.DownloadStatus = "下载文件已移除，可以重新下载。";
+                }
+                else if (IsInstaller(downloadedFile))
+                {
+                    StartInstallerAndExit(downloadedFile);
+                }
+                else
+                {
+                    OpenDirectory(Path.GetDirectoryName(downloadedFile)!);
+                }
+
+                return Task.CompletedTask;
+            }
+
+            if (item.Update is { DownloadUrl.Length: > 0 } update)
+            {
+                return DownloadNotificationPackageAsync(item, update.DownloadUrl, UpdateNetworkSettings.FromConfig(Config));
+            }
+
+            if (!item.HasAction)
+            {
+                return Task.CompletedTask;
+            }
+
             switch (item.ActionKind)
             {
-                case AppNotificationActions.OpenUrl when item.ActionTarget.Length > 0:
-                    UpdateService.OpenUrl(item.ActionTarget);
+                case AppNotificationActions.OpenUrl:
+                    OpenNotificationPage(item, item.ActionTarget);
                     break;
-
-                case AppNotificationActions.OpenPath when item.ActionTarget.Length > 0:
+                case AppNotificationActions.OpenPath:
                     OpenDirectory(item.ActionTarget);
                     break;
-
-                case AppNotificationActions.Download when item.ActionTarget.Length > 0:
-                    // 不阻塞界面：下载几十秒到几分钟，交给后台，进度/结果另挂一条通知
-                    _ = StartNotificationDownloadAsync(item.ActionTarget);
-                    break;
-
-                case AppNotificationActions.Install when item.ActionTarget.Length > 0:
-                    // 点了就等于"我决定现在升级"：启动安装包并退出（安装程序会先关掉本进程）
+                case AppNotificationActions.Download:
+                    return DownloadNotificationPackageAsync(item, item.ActionTarget, UpdateNetworkSettings.FromConfig(Config));
+                case AppNotificationActions.Install:
                     StartInstallerAndExit(item.ActionTarget);
                     break;
             }
         }
         catch (Exception ex)
         {
-            AppendLog($"[通知] 打开动作失败：{ex.Message}");
+            item.DownloadStatus = $"操作失败：{ex.Message}";
+            AppendLog($"[通知] {item.DownloadStatus}");
         }
 
-        RemoveNotificationDeferred(item);
+        return Task.CompletedTask;
     }
 
-    /// <summary>
-    /// 延后一拍删掉这条通知。
-    ///
-    /// <para>为什么不就地删：调用方是 <c>ListView.ItemClick</c>，此刻集合正处在
-    /// "事件处理器里改 ItemsSource"的位置上（工程里踩过同类：同步改集合落在树进入过程中，
-    /// 抛 <c>stowed exception</c>）。排到下一拍再动最稳。</para>
-    /// </summary>
-    private void RemoveNotificationDeferred(AppNotification item)
+    public void OpenNotificationPage(AppNotification item, string url)
     {
-        if (!_dispatcher.TryEnqueue(() => Notifications.Remove(item)))
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp)
+            || !UpdateService.OpenUrl(uri.AbsoluteUri))
         {
-            // 派发器已经停了（正在退出）：就地删，反正界面也不刷了
-            Notifications.Remove(item);
+            item.DownloadStatus = "无法打开发布页。";
+            AppendLog($"[通知] 无法打开链接：{url}");
         }
     }
 
-    /// <summary>铃铛里点「全部已读」。</summary>
-    public void MarkAllNotificationsRead() => Notifications.MarkAllRead();
+    public static bool IsInstaller(string path) =>
+        string.Equals(Path.GetExtension(path), ".exe", StringComparison.OrdinalIgnoreCase);
+
+    public async Task ConfirmClearNotificationsAsync()
+    {
+        if (Notifications.Items.Count == 0)
+        {
+            return;
+        }
+
+        var result = await DialogHelper.ShowMessageAsync(
+            "清空通知", "确定清空全部通知吗？", closeText: "取消", primaryText: "清空");
+        if (result == ContentDialogResult.Primary)
+        {
+            await RunOnUiThreadAsync(Notifications.Clear);
+        }
+    }
 
     // ---------------- 启动时检查更新 ----------------
 
@@ -396,129 +416,118 @@ public sealed partial class MainViewModel : ObservableObject
         }
 
         var release = result.Latest;
-        var pick = UpdateService.PickDownload(release);
-
-        if (mode == UpdateCheckModes.Download)
+        AppNotification? item = null;
+        await RunOnUiThreadAsync(() => item = PublishUpdateNotification(release, channel)).ConfigureAwait(false);
+        if (mode == UpdateCheckModes.Download && item?.Update is { DownloadUrl.Length: > 0 } update)
         {
-            if (pick is null)
-            {
-                // 没有可下载资产时退回「前往发布页」那条通知 —— 但绝不能静默什么都不做
-                NotifyUpdateAvailable(release);
-                return;
-            }
-
-            await DownloadPackageAsync(pick.Value.Url, pick.Value.FileName, network).ConfigureAwait(false);
-            return;
+            await DownloadNotificationPackageAsync(item, update.DownloadUrl, network).ConfigureAwait(false);
         }
-
-        NotifyUpdateAvailable(release);
     }
 
-    /// <summary>
-    /// 在铃铛里挂一条「发现新版本」，带更新内容摘要与下载入口。
-    ///
-    /// <para><b>启动时的自动检查与设置页手动「检查更新」共用这一个方法</b>：同一份发布，
-    /// 用户在哪发现它，铃铛里就该是同一个入口、同一段更新内容。各写一遍的结局是
-    /// 文案与动作慢慢走散 —— 在此之前手动检查只在设置页 InfoBar 里放一句话，
-    /// 铃铛里空着，用户一关设置页就再也找不到下载入口。</para>
-    ///
-    /// <para>去重交给 <see cref="NotificationCenter.AddIfNew"/>（按标题判）：同一次运行里
-    /// 启动检查 + 手动检查命中同一版本只留一条，重复检查会把内容刷成最新。</para>
-    ///
-    /// <para>线程：内部走 <see cref="Post"/>，任意线程都可调用。可下载时点通知直接在后台下
-    /// （见 <see cref="DownloadPackageAsync"/>），没有可下载资产则退回「用浏览器打开发布页」。</para>
-    /// </summary>
-    public void NotifyUpdateAvailable(GitHubRelease release)
+    /// <summary>启动和手动检查的结果都在 UI 线程汇入通知中心。</summary>
+    public AppNotification PublishUpdateNotification(GitHubRelease release, string channel)
     {
-        var pick = UpdateService.PickDownload(release);
-
-        var body = UpdateNotes.BuildBody(
+        var update = new UpdateNotificationDetails(
             UpdateService.CurrentVersion,
             release.Version,
-            UpdateChannels.Label(UpdateChannels.Normalize(Config.UpdateChannel)),
+            UpdateChannels.Normalize(channel),
             release.PublishedAt,
             release.Body,
-            canDownload: pick is not null);
-
-        Post(() => Notifications.AddIfNew(
-            $"发现新版本 {release.Version}",
-            body,
-            pick is null ? AppNotificationKinds.Warning : AppNotificationKinds.Update,
-            pick is null ? AppNotificationActions.OpenUrl : AppNotificationActions.Download,
-            pick is null ? release.PageUrl : pick.Value.Url));
+            release.PageUrl,
+            UpdateService.PickDownload(release)?.Url ?? string.Empty);
+        var body = UpdateNotes.BuildBody(
+            update.CurrentVersion,
+            update.Version,
+            UpdateChannels.Label(update.Channel),
+            update.PublishedAt,
+            update.Notes);
+        return Notifications.UpsertUpdate(body, update);
     }
 
-    /// <summary>
-    /// 把安装包下载到 <see cref="UpdateDownloadDir"/>，并按结果挂通知。
-    ///
-    /// <para>流程设计成"点通知就下、下完再给一条可以点的安装通知"，
-    /// 中间不弹任何对话框 —— 用户点的是"我要这个更新"，不该被两个弹窗拦一道。</para>
-    ///
-    /// <para>⚠️ 同一时刻只允许一个下载：用户在铃铛里连点两下、或者启动检查自动下载与
-    /// 手动点下载撞一起，会两个线程写同一个 <c>*.part</c>。</para>
-    /// </summary>
-    private async Task DownloadPackageAsync(string url, string fileName, UpdateNetworkSettings network)
+    /// <summary>下载的进度和结果跟随原通知。同一时刻只允许一次下载。</summary>
+    private async Task DownloadNotificationPackageAsync(AppNotification item, string url, UpdateNetworkSettings network)
     {
         if (Interlocked.CompareExchange(ref _updateDownloadBusy, 1, 0) != 0)
         {
-            AppendLog("[更新检查] 已经有一个安装包在下载了，忽略这次请求。");
+            Post(() =>
+            {
+                if (!item.HasProgress)
+                {
+                    item.DownloadStatus = "另一项更新正在下载，请稍后再试。";
+                }
+            });
             return;
         }
 
+        var fileName = UpdateService.FileNameFromUrl(url);
         var target = Path.Combine(UpdateDownloadDir, fileName);
-
-        // 立刻挂一条"正在下载"：下载可能几十秒到几分钟，没有回执用户会以为点了没反应。
-        // Progress = 0 先把进度条画出来 —— 第一个字节还没到，但"已经在下了"这件事要立刻可见。
-        var progressItem = PostAndGet(() =>
-        {
-            var item = Notifications.Add(
-                "正在下载安装包",
-                $"{fileName}\n正在连接…",
-                AppNotificationKinds.Download);
-            item.Progress = 0;
-            return item;
-        });
-
-        var progress = CreateDownloadProgress(progressItem, fileName);
+        var ok = false;
+        string message;
 
         try
         {
-            AppendLog($"[更新检查] 开始下载 {fileName}（代理：{UpdateProxyModes.Label(network.ProxyMode)}）。");
-
-            var (ok, message) = await DownloadFromUpdateSourceAsync(url, fileName, target, network, progress)
-                .ConfigureAwait(false);
-
-            AppendLog($"[更新检查] {message}");
-
-            Post(() =>
+            await RunOnUiThreadAsync(() =>
             {
-                // 进度那条已被结果取代，删掉免得铃铛里留一条永远"正在下载"
-                Notifications.Remove(progressItem);
+                item.DownloadStatus = "正在连接…";
+                item.Progress = AppNotification.IndeterminateProgress;
+            }).ConfigureAwait(false);
 
-                if (ok)
-                {
-                    Notifications.Add(
-                        "安装包已下载",
-                        $"{Path.GetFileName(target)}\n点这条退出程序并安装。",
-                        AppNotificationKinds.Download,
-                        AppNotificationActions.Install,
-                        target);
-                }
-                else
-                {
-                    Notifications.Add("更新下载失败", message, AppNotificationKinds.Warning);
-                }
-            });
+            AppendLog($"[更新检查] 开始下载 {fileName}（代理：{UpdateProxyModes.Label(network.ProxyMode)}）。");
+            (ok, message) = await DownloadFromUpdateSourceAsync(url, fileName, target, network, item)
+                .ConfigureAwait(false);
         }
-        finally
+        catch (Exception ex)
+        {
+            message = ex.Message;
+        }
+        AppendLog($"[更新检查] {message}");
+
+        void CompleteDownload()
+        {
+            try
+            {
+                item.DownloadedFile = ok ? target : string.Empty;
+                item.DownloadStatus = ok ? $"已下载 {fileName}" : $"下载失败：{message}";
+                item.Progress = AppNotification.NoProgress;
+                Notifications.MarkUnread(item);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _updateDownloadBusy, 0);
+            }
+        }
+
+        if (!_dispatcher.TryEnqueue(CompleteDownload))
         {
             Interlocked.Exchange(ref _updateDownloadBusy, 0);
         }
     }
 
     private async Task<(bool Ok, string Message)> DownloadFromUpdateSourceAsync(
-        string githubUrl, string fileName, string targetPath, UpdateNetworkSettings network, IProgress<double> progress)
+        string githubUrl, string fileName, string targetPath, UpdateNetworkSettings network, AppNotification item)
     {
+        async Task<(bool Ok, string Message)> DownloadAttemptAsync(
+            string url, string status, CancellationToken cancellationToken = default, string? sha256 = null)
+        {
+            await RunOnUiThreadAsync(() =>
+            {
+                item.DownloadStatus = status;
+                item.Progress = AppNotification.IndeterminateProgress;
+            }).ConfigureAwait(false);
+
+            using var progressLifetime = new CancellationTokenSource();
+            try
+            {
+                var progress = CreateDownloadProgress(item, progressLifetime.Token);
+                return await UpdateService.DownloadAsync(url, targetPath, network, progress, cancellationToken,
+                    expectedSha256: sha256).ConfigureAwait(false);
+            }
+            finally
+            {
+                progressLifetime.Cancel();
+            }
+        }
+
         if (MirrorChyanUpdate.MatchInstaller(githubUrl, fileName) is { } installer
             && MirrorChyanUpdate.ReadCdk() is { Length: > 0 } cdk)
         {
@@ -526,8 +535,8 @@ public sealed partial class MainViewModel : ObservableObject
             if (mirror is { Url: { } url, Sha256: { } sha256 } && mirror.Version == installer.Version)
             {
                 using var budget = new CancellationTokenSource(TimeSpan.FromMinutes(5));
-                var result = await UpdateService.DownloadAsync(
-                    url, targetPath, network, progress, budget.Token, expectedSha256: sha256).ConfigureAwait(false);
+                var result = await DownloadAttemptAsync(url, "正在连接 Mirror 酱…", budget.Token, sha256)
+                    .ConfigureAwait(false);
                 if (result.Ok)
                 {
                     return (true, $"已通过 Mirror 酱下载并校验 {fileName}");
@@ -540,42 +549,9 @@ public sealed partial class MainViewModel : ObservableObject
             var warning = error + " 已改用 GitHub 下载。";
             AppendLog($"[更新检查] {warning}");
             Post(() => Notifications.Add("Mirror 酱下载回退", warning, AppNotificationKinds.Warning));
-            progress.Report(0);
         }
 
-        return await UpdateService.DownloadAsync(githubUrl, targetPath, network, progress).ConfigureAwait(false);
-    }
-
-    public Task DownloadUpdateInstallerAsync(GitHubRelease release) =>
-        release.SetupUrl is { Length: > 0 } url ? StartNotificationDownloadAsync(url) : Task.CompletedTask;
-
-    /// <summary>
-    /// 在 UI 线程上执行并拿回返回值（通知集合只能 UI 线程碰）。
-    ///
-    /// ⚠️ 只在**后台线程**上才会阻塞等待；调用方若已在 UI 线程则直接执行 ——
-    /// UI 线程同步等自己排的队就是死锁（项目里记过这条）。
-    /// </summary>
-    private AppNotification? PostAndGet(Func<AppNotification?> action)
-    {
-        if (_dispatcher.HasThreadAccess)
-        {
-            return action();
-        }
-
-        AppNotification? result = null;
-        using var done = new ManualResetEventSlim(false);
-
-        if (!_dispatcher.TryEnqueue(() =>
-            {
-                result = action();
-                done.Set();
-            }))
-        {
-            return null;
-        }
-
-        done.Wait(TimeSpan.FromSeconds(2));
-        return result;
+        return await DownloadAttemptAsync(githubUrl, "正在连接 GitHub…").ConfigureAwait(false);
     }
 
     /// <summary>
@@ -585,13 +561,13 @@ public sealed partial class MainViewModel : ObservableObject
     /// 一个 90MB 的安装包是一千多次回调。每次都往 UI 线程排队，会把消息泵塞满、
     /// 界面反而更卡（而且人眼也读不出 37.4% 和 37.6% 的差别）。</para>
     ///
-    /// <para>为什么回 UI 线程：<c>Progress</c> / <c>Body</c> 都绑在 ListView 上，
+    /// <para>为什么回 UI 线程：<c>Progress</c> / <c>DownloadStatus</c> 都绑定到界面，
     /// 后台线程直接赋值就是跨线程改绑定（<c>0x8001010E</c>）。</para>
     ///
     /// <para>进度只进不退：<see cref="Progress{T}"/> 的回调是排队的，
     /// 排在前面的旧百分比后执行时不该把进度条往回拖。</para>
     /// </summary>
-    private IProgress<double> CreateDownloadProgress(AppNotification? item, string fileName)
+    private IProgress<double> CreateDownloadProgress(AppNotification item, CancellationToken lifetime)
     {
         var gate = new object();
         var lastPercent = -1;
@@ -612,41 +588,29 @@ public sealed partial class MainViewModel : ObservableObject
 
             Post(() =>
             {
-                if (item is null)
+                if (lifetime.IsCancellationRequested || percent <= item.Progress)
                 {
                     return;
                 }
 
                 item.Progress = percent;
-                item.Body = $"{fileName}\n正在下载 {percent}%";
+                item.DownloadStatus = $"正在下载 {percent}%";
             });
         });
     }
 
-    /// <summary>点「下载」那条通知：从 URL 反推文件名，走的还是同一套下载流程。</summary>
-    private Task StartNotificationDownloadAsync(string url) =>
-        DownloadPackageAsync(
-            url,
-            UpdateService.FileNameFromUrl(url),
-            UpdateNetworkSettings.FromConfig(Config));
-
     private void StartInstallerAndExit(string setupPath)
     {
+        if (!File.Exists(setupPath) || !IsInstaller(setupPath))
+        {
+            throw new FileNotFoundException("找不到可运行的安装包，请重新下载安装包。", setupPath);
+        }
+
         // 先记账再启动：安装器运行期间那个 exe 被它自己占着，删不掉；
         // 只能写进清单，等新版本第一次启动时删（见 UpdatePackageCleanup）。
         UpdatePackageCleanup.MarkPendingDeletion(UpdateDownloadDir, setupPath);
 
-        try
-        {
-            // 主程序是 requireAdministrator，子进程继承同一个令牌 → 不会再弹一次 UAC
-            Process.Start(new ProcessStartInfo(setupPath) { UseShellExecute = true });
-        }
-        catch (Exception ex)
-        {
-            AppendLog($"[更新检查] 启动安装程序失败：{ex.Message}");
-            _ = DialogHelper.ShowMessageAsync("无法启动安装程序", ex.Message);
-            return;
-        }
+        Process.Start(new ProcessStartInfo(setupPath) { UseShellExecute = true });
 
         AppendLog("[更新检查] 安装程序已启动，本程序退出以便覆盖文件。");
 
@@ -2943,7 +2907,7 @@ public sealed partial class MainViewModel : ObservableObject
             _logger,
             _statsManager,
             Config.EnableTimeoutScreenshot,
-            enableLogErrorScreenshot: Config.EnableLogErrorScreenshot);
+            enableLogErrorScreenshot: Config.EnableLogErrorScreenshot, captureModelErrors: TaskLogModel.ErrorsEnabled);
 
         _runner.Logged += OnRunnerLogged;
         _runner.StatusChanged += OnRunnerStatus;
@@ -8399,7 +8363,32 @@ public sealed partial class MainViewModel : ObservableObject
             return;
         }
 
+        if (orderedEnabled.Any(t => t.IsScriptTask && t.UsesOkWindowMonitor) &&
+            (gateway is not AgentSessionGateway windowGateway || windowGateway.Server.Implementation != "rust" ||
+             !AgentVersionInfo.IsAtLeast(windowGateway.Server.AgentVersion, "3.2.7")))
+        {
+            const string message = "OK 系列的窗口完成判断需要 Rust 会话代理 3.2.7 或更新版本。请重新部署代理后重新登录目标账户。";
+            AppendLog($"[通道：{tag}] {message}");
+            _ = DialogHelper.ShowMessageAsync("请更新会话代理", $"通道「{tag}」{message}");
+            session.SetStatusText("代理版本过旧");
+            MirrorSessionIfActive(session);
+            session.MarkCompletionReported();
+            FinishRunPart();
+            return;
+        }
+
         var logErrorScreenshot = Config.EnableLogErrorScreenshot && commandTasks.Any(t => t.ExternalLogActive);
+        var useModelForScreenshots = TaskLogModel.ErrorsEnabled;
+        var modelLogErrorScreenshot = false;
+        if (logErrorScreenshot && useModelForScreenshots)
+        {
+            modelLogErrorScreenshot = gateway is AgentSessionGateway modelShotGateway &&
+                modelShotGateway.Server.Implementation == "rust" &&
+                AgentVersionInfo.IsAtLeast(modelShotGateway.Server.AgentVersion, "3.2.8");
+            if (!modelLogErrorScreenshot)
+                AppendLog($"[通道：{tag}] 模型报错截图需要 Rust 会话代理 3.2.8 或更新版本，请更新代理后重新登录目标账户。");
+            logErrorScreenshot = false;
+        }
         if (commandTasks.Any(t => t.UsesScriptExitCleanup) &&
             (gateway is not AgentSessionGateway gameExitGateway || gameExitGateway.Server.Implementation != "rust" ||
              !AgentVersionInfo.IsAtLeast(gameExitGateway.Server.AgentVersion, "3.2.3")))
@@ -8429,6 +8418,7 @@ public sealed partial class MainViewModel : ObservableObject
             ShutdownDelaySeconds = Config.ShutdownDelaySeconds,
             EnableTimeoutScreenshot = Config.EnableTimeoutScreenshot,
             EnableLogErrorScreenshot = logErrorScreenshot,
+            EnableModelLogErrorScreenshot = modelLogErrorScreenshot,
             PreWaitDoneForOrder = preWaitOrder,
             // 通知一律由主控端发（见下面的 ApplyChannelTick / ReportSessionCompletion）。
             // 这两个键现在只用来让"目标账户里仍部署着的旧版代理"闭嘴 —— 它的通知在主控端
@@ -8464,7 +8454,7 @@ public sealed partial class MainViewModel : ObservableObject
 
             // 复位状态累加器并记下本指令的归属与下发时刻，供轮询校验状态和启动宽限期。
             gateway.ResetStatus(command.Id);
-            session.Begin(command.Id, tasks.Count, DateTimeOffset.Now);
+            session.Begin(command.Id, tasks.Count, DateTimeOffset.Now, command.EnableModelLogErrorScreenshot);
             trackingCommand = true;
         }
         finally
@@ -8784,7 +8774,7 @@ public sealed partial class MainViewModel : ObservableObject
                 var offset = session.LiveLogByteOffset;
                 // TCP 下代理不再写归档文件：收到 log 帧后由主控按通道落盘（协议 3.11）。
                 var channel = RdpChannelPaths.Slug(session.Channel?.User);
-                var captureLogErrors = Config.EnableLogErrorScreenshot;
+                var captureModelErrors = session.CaptureModelErrors;
                 var snapshot = await Task.Run(() =>
                 {
                     var ok = session.Gateway.TryReadLiveLogs(commandId, ref offset, out var logs);
@@ -8820,8 +8810,8 @@ public sealed partial class MainViewModel : ObservableObject
                         var time = TaskLogFindings.LogTime(DateTime.Now,
                             log.AnalysisErrors.FirstOrDefault()?.SourceTime is { Length: > 0 } errorTime ? errorTime : log.Time);
                         var archivePath = ExternalLogStore.TodayFilePath(channel, time);
-                        var modelErrors = TaskLogModel.ErrorsEnabled;
-                        var captureId = modelErrors && log.AnalysisErrors.Count != 0 && captureLogErrors && log.CaptureTail != 0 && string.IsNullOrEmpty(log.RawCaptureId)
+                        var modelErrors = captureModelErrors || TaskLogModel.ErrorsEnabled;
+                        var captureId = captureModelErrors && log.AnalysisErrors.Count != 0 && log.CaptureTail != 0 && string.IsNullOrEmpty(log.RawCaptureId)
                             ? Guid.NewGuid().ToString("N")[..12] : string.Empty;
                         var findings = modelErrors ? TaskLogFindings.FromAnalysis(log.AnalysisErrors, time, log.TaskName,
                             captureId.Length > 0 ? captureId : log.RawCaptureId ?? string.Empty, commandId)
@@ -8894,12 +8884,12 @@ public sealed partial class MainViewModel : ObservableObject
         var text = ExternalLogText(item.Line.ArchiveText, item.Line.Level);
         var sourceTime = item.Line.AnalysisErrors.FirstOrDefault()?.SourceTime;
         var time = TaskLogFindings.LogTime(DateTime.Now, string.IsNullOrEmpty(sourceTime) ? item.Line.SourceTime : sourceTime);
-        var modelErrors = TaskLogModel.ErrorsEnabled;
+        var modelErrors = item.CaptureModelErrors || TaskLogModel.ErrorsEnabled;
         var findings = modelErrors ? TaskLogFindings.FromAnalysis(item.Line.AnalysisErrors, time, item.TaskName,
             item.Line.ErrorCaptureId, item.RunId) : Array.Empty<TaskLogFindings.Finding>();
         TaskLogFindings.Append(ExternalLogStore.TodayFilePath(ExternalLogStore.LocalChannelTag, time),
             $"[{time:HH:mm:ss}] [{item.TaskName}] {text}", modelErrors && item.Line.AnalysisComplete, findings);
-        if (item.Line.Text.Length == 0) return;
+        if (item.Line.PanelText.Length == 0) return;
         _localLiveLogs.Enqueue((session, item));
         // The display queue is bounded independently from the archive.
         while (_localLiveLogs.Count > 4000) _localLiveLogs.TryDequeue(out _);
@@ -8913,10 +8903,10 @@ public sealed partial class MainViewModel : ObservableObject
         {
             var line = entry.Item.Line;
             // 深度适配行自带 ✗ / ⚠ 符号，再套一层 [警告] 就重复了（与远程通道同一口径）。
-            var text = line.Compact ? line.Text : ExternalLogText(line.Text, line.Level);
+            var text = line.PanelCompact ? line.PanelText : ExternalLogText(line.PanelText, line.Level);
             entry.Session.AddExternalLogLine(text, line.Level == ExternalLogLevel.Error,
                 line.Level.ToString().ToLowerInvariant(), entry.Item.TaskName,
-                line.Compact, line.Kind.ToString(), line.SourceTime);
+                line.PanelCompact, line.PanelKind.ToString(), line.SourceTime);
         }
         Interlocked.Exchange(ref _localLiveLogPostPending, 0);
         if (!_localLiveLogs.IsEmpty && Interlocked.Exchange(ref _localLiveLogPostPending, 1) == 0)

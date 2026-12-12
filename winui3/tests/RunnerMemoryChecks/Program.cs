@@ -1,7 +1,14 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Text.Json;
 using Yomori.Models;
 using Yomori.Services;
+
+if (args.Length is 2 or 3 && args[0] == "--adaptations")
+{
+    ScriptAdaptationChecks.ValidatePayload(args[1], args.Length == 3 ? args[2] : null);
+    return 0;
+}
 
 var tests = new (string Name, Func<Task> Run)[]
 {
@@ -18,15 +25,21 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Fresh config uses the installed preset without channel data", TestDefaultConfig),
     ("Existing configs are not replaced by the installed preset", TestExistingConfig),
     ("First-run wizard fits inside the display work area", TestWizardWindowPlacement),
+    ("First-run failures retain key RDP evidence and the actual failed step", TestWizardFailureReport),
     ("TaskConfig.Clone detaches listeners and deep copies subtasks", () => { TestTaskConfigClone(); return Task.CompletedTask; }),
     ("Unconfigured catalog tasks survive reload and do not start a channel", () => { TestCatalogTaskPlanning(); return Task.CompletedTask; }),
     ("Client modes preserve legacy routing and recognize direct_gpu", () => { TestClientModes(); return Task.CompletedTask; }),
     ("Catalog projects resolve installed versions from supported release layouts", ScriptVersionChecks.Run),
+    ("Catalog binds configured entry files of all supported formats", TestCatalogEntryFormats),
+    ("Single script installers are distinguished from portable packages", TestSingleScriptInstaller),
+    ("Batch launch preserves spaced arguments and identifies its detached worker", TestBatchLaunchRelay),
+    ("Script adaptation signing, schema, snapshot and display-only rules", ScriptAdaptationChecks.Run),
     ("OneDragon binds and updates the installed launcher family and runs source checkouts", OneDragonInstallationChecks.Run),
     ("GPU log panel preserves order, archive and explicit early end", TestTaskLogPanel),
     ("GPU log model shutdown preserves startup ordering without loading an unused session", TestTaskLogModelShutdown),
     ("MaaFramework screenshot excerpts preserve readable task context", TestTaskLogScreenshotContext),
     ("Script-exit cleanup takes precedence over preset monitor keywords", TestScriptExitCleanupMonitor),
+    ("OK presets monitor the task's own script window", TestOkWindowMonitor),
 };
 
 var failures = new List<string>();
@@ -53,6 +66,87 @@ if (failures.Count > 0)
 
 return 0;
 
+static Task TestCatalogEntryFormats()
+{
+    using var fixture = new RunnerFixture();
+    var project = new LaunchProject { Id = "fixture", Entries = new() { "gui.exe", "launch.cmd", "run.bat", "main.py" } };
+    var directory = Directory.CreateDirectory(Path.Combine(fixture.Path, "package", "release")).FullName;
+    var entries = new[] { "gui.exe", "launch.CMD", "run.bat", "main.py" };
+    foreach (var entry in entries.Append("helper.py"))
+        File.WriteAllText(Path.Combine(directory, entry), string.Empty);
+
+    var direct = ScriptPackageService.FindEntries(project, directory, includeSubdirectories: false);
+    var nested = ScriptPackageService.FindEntries(project, fixture.Path, includeSubdirectories: true);
+    var expected = entries.Select(entry => Path.Combine(directory, entry));
+    Assert(direct.SequenceEqual(expected, StringComparer.OrdinalIgnoreCase), "The package root returns all four configured files.");
+    Assert(nested.SequenceEqual(expected, StringComparer.OrdinalIgnoreCase), "A parent directory finds only the configured files.");
+
+    var rootEntry = Path.Combine(fixture.Path, "launch.cmd");
+    File.WriteAllText(rootEntry, string.Empty);
+    Assert(ScriptPackageService.FindEntries(project, fixture.Path, includeSubdirectories: true).SequenceEqual(new[] { rootEntry }),
+        "A configured entry at the selected root takes precedence over nested packages.");
+    return Task.CompletedTask;
+}
+
+static Task TestBatchLaunchRelay()
+{
+    using var fixture = new RunnerFixture();
+    var directory = Directory.CreateDirectory(Path.Combine(fixture.Path, "portable package")).FullName;
+    var workerFile = Path.Combine(directory, "worker.exe");
+    File.Copy(Path.Combine(Environment.SystemDirectory, "ping.exe"), workerFile);
+    var batchFile = Path.Combine(directory, "launch worker.cmd");
+    File.WriteAllText(batchFile, """
+        @echo off
+        if not "%~1"=="-i" exit /b 71
+        if not "%~2"=="daily run" exit /b 72
+        start "" /b "%~dp0worker.exe" -n 5 127.0.0.1 >nul
+        exit /b 0
+        """);
+
+    using var otherWorker = ProcessLauncher.Start(workerFile, "-n 5 127.0.0.1", directory);
+    var (file, arguments) = CommandLine.BuildTaskCommand(batchFile, true, "-i \"daily run\"");
+    Assert(NativeMethods.ProcessIdToSessionId((uint)Environment.ProcessId, out var session), "Read the test process session.");
+    var launchTime = DateTime.UtcNow.ToFileTimeUtc();
+    using var launcher = ProcessLauncher.Start(file, arguments, directory);
+    Assert(launcher.Wait(5000) && launcher.Poll() == 0, "The batch file received the arguments and exited successfully.");
+    using var worker = ProcessLauncher.FindStartedChild(launcher.Pid, workerFile, launchTime, session);
+    Assert(worker is not null && worker.Pid != otherWorker.Pid, "Match the detached child after its launcher exits.");
+    Assert(ProcessLauncher.FindStartedChild(launcher.Pid, Path.Combine(fixture.Path, "worker.exe"), launchTime, session) is null,
+        "Reject the same image name from another package path.");
+    Assert(worker!.Wait(10000) && worker.Poll() == 0, "The held worker handle reports the eventual exit code.");
+    Assert(otherWorker.Wait(5000), "The unrelated worker exits on its own.");
+    return Task.CompletedTask;
+}
+
+static Task TestSingleScriptInstaller()
+{
+    using var fixture = new RunnerFixture();
+    var project = new LaunchProject
+    {
+        Entries = ["program.exe"],
+        Download = new LaunchDownload { AssetPatterns = ["sample-setup*.exe"] },
+    };
+    var wrapper = Directory.CreateDirectory(Path.Combine(fixture.Path, "脚本 安装包")).FullName;
+    var installer = Path.Combine(wrapper, "sample-setup.exe");
+    var portable = Path.Combine(wrapper, "program.exe");
+    var image = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+    Assert(ScriptPackageService.FindSingleInstaller(project, fixture.Path) is null, "An empty archive has no installer");
+    File.Copy(image, installer);
+    Equal(installer, ScriptPackageService.FindSingleInstaller(project, fixture.Path),
+        "The single registered installer is found inside a wrapper directory");
+    File.Copy(image, portable);
+    Assert(ScriptPackageService.FindSingleInstaller(project, fixture.Path) is null,
+        "An archive with multiple files follows normal extraction");
+    File.Delete(installer);
+    Assert(ScriptPackageService.FindSingleInstaller(project, fixture.Path) is null,
+        "A single portable executable remains a runnable entry");
+    File.Move(portable, installer);
+    File.WriteAllText(installer, "MZ");
+    Assert(ScriptPackageService.FindSingleInstaller(project, fixture.Path) is null,
+        "A truncated executable does not qualify as an installer");
+    return Task.CompletedTask;
+}
+
 static Task TestScriptExitCleanupMonitor()
 {
     var task = new TaskConfig
@@ -72,6 +166,43 @@ static Task TestScriptExitCleanupMonitor()
     Assert(ScriptRunner.BuildMonitorSpec(task).Kind == MonitorKinds.Window, "The window monitor retains priority without cleanup.");
     task.WindowKeywords = new();
     Assert(ScriptRunner.BuildMonitorSpec(task).Kind == MonitorKinds.Process, "The process monitor retains priority without cleanup.");
+    return Task.CompletedTask;
+}
+
+static Task TestOkWindowMonitor()
+{
+    var resolution = new LaunchResolution
+    {
+        Frontend = new LaunchFrontend
+        {
+            Id = "oks",
+            Commands = [new LaunchCommand { Id = "task1-exit", Args = "-t 1 -e", Monitor = new LaunchMonitor() }],
+        },
+    };
+    var choice = LaunchPresetResolver.BuildChoices(resolution, null, out _).Single();
+    var task = new TaskConfig();
+    LaunchPresetResolver.Apply(choice, task, true, null, 1);
+    Equal(WaitModes.WindowTitle, task.WaitMode, "Cached direct-exit presets should use the window mode");
+    Assert(task.UsesOkWindowMonitor && !task.UsesScriptExitCleanup, "The launcher exiting does not finish the task");
+    Assert(task.ProcessKeywords.Count == 0 && task.WindowKeywords.Count == 0 && task.WaitProcessName.Length == 0,
+        "The short OK keyword is not added to the process cleanup lists");
+    var restored = JsonSerializer.Deserialize<TaskConfig>(JsonSerializer.Serialize(task.Clone()))!;
+    Equal("window_process_keyword", ScriptRunner.BuildMonitorSpec(restored).Source, "The scope survives export and dispatch");
+    restored.WaitMode = WaitModes.DirectProcess;
+    Assert(!restored.UsesOkWindowMonitor && restored.UsesScriptExitCleanup, "Explicit direct mode still takes effect");
+    restored.CleanupTouched = true;
+    LaunchPresetResolver.Apply(choice, restored, true, null, 1);
+    Equal(WaitModes.DirectProcess, restored.WaitMode, "Reapplying a preset preserves manually adjusted completion settings");
+
+    const string script = @"C:\Scripts\ok-ww\ok-ww.exe";
+    Assert(ProcessHelper.IsOkWindowProcess(script, @"c:\scripts\ok-ww\OK-WW.exe"), "The bound exe is allowed");
+    Assert(ProcessHelper.IsOkWindowProcess(script, @"C:\Scripts\ok-ww\ok.exe"), "The OK worker in the bound directory is allowed");
+    Assert(ProcessHelper.IsOkWindowProcess(script, @"C:\Scripts\ok-ww\data\apps\ok-ww\python\pythonw.exe"), "The packaged worker is allowed");
+    Assert(ProcessHelper.IsOkWindowProcess(@"C:\Scripts\ok-ap\ok-ap.cmd", @"C:\Scripts\ok-ap\data\apps\ok-ap\python\pythonw.exe"),
+        "The portable CMD entry matches its packaged worker");
+    Assert(!ProcessHelper.IsOkWindowProcess(script, @"C:\Scripts\old\ok-ww.exe"), "A different installation cannot own the window");
+    Assert(!ProcessHelper.IsOkWindowProcess(script, @"C:\Scripts\ok-ww\data\apps\ok-gi\python\pythonw.exe"), "Another OK project cannot own the window");
+    Assert(!ProcessHelper.IsOkWindowProcess(script, @"C:\Scripts\ok-ww\updater.exe"), "The updater image cannot own the window");
     return Task.CompletedTask;
 }
 
@@ -124,10 +255,41 @@ static async Task TestTaskLogPanel()
     var fallback = new TaskLogPanel((_, _, _) => Task.FromResult<int?>(null));
     if (!ReferenceEquals(progress, await fallback.Prepare(progress, "测试")))
         throw new InvalidOperationException("Unavailable inference lost the original row");
+
+    var ok = new TaskLogPanel((_, _, _) => Task.FromResult<int?>(4));
+    const string okFile = "ok-script.log";
+    static ExternalLogLine OkLine(string body) => new() { Text = "2026-01-01 20:58:51,120 " + body };
+    var queued = OkLine("INFO ok.core.start_controller TaskExecutor:queued onetime_task 每日补给");
+    var closed = OkLine("INFO MainThread MainWindow:Window closed exit_event.is not set False");
+    Assert((await ok.Prepare(queued, null, okFile)).Text.Length == 0 &&
+           (await ok.Prepare(closed, null, okFile)).AnalysisErrors.Count == 0,
+        "OK-script startup and window diagnostics cannot become task events");
+    var picked = await ok.Prepare(OkLine("INFO TaskExecutor TaskExecutor:get queued onetime_task 每日补给"), null, okFile);
+    Assert(picked.Kind == ExternalLogKind.TaskStart && picked.Text == "▶ 任务开始：每日补给",
+        "OK-script pickup marks the real task start");
+    var step = await ok.Prepare(OkLine("INFO TaskExecutor DailyTask:开始任务: 领取物资"), null, okFile);
+    Assert(step.Kind == ExternalLogKind.Notice && step.Text == "开始执行领取物资",
+        "An OK-script step does not replace the current task");
+    var click = OkLine("INFO TaskExecutor SupplyTask:left_click submit (100, 200)");
+    Assert((await ok.Prepare(click, null, okFile)).Text.Length == 0,
+        "An OK-script UI click is omitted from the panel");
+    var fail = await ok.Prepare(OkLine("ERROR TaskExecutor TaskExecutor:每日补给 exception stopped Traceback"), null, okFile);
+    Assert(fail.Text == "✘ 任务失败：每日补给" && fail.AnalysisErrors.Count == 1,
+        "The executor's explicit terminal error retains task scope without the traceback");
+    Assert((await ok.Prepare(OkLine("ERROR TaskExecutor TaskExecutor:每日补给 exception stopped Traceback"), null, okFile)).Text.Length == 0,
+        "A repeated terminal error cannot close a second task");
 }
 
 static async Task TestTaskLogModelShutdown()
 {
+    using var manifestStream = typeof(TaskLogModel).Assembly.GetManifestResourceStream("Yomori.TaskLogModelManifest.json")
+        ?? throw new InvalidOperationException("GPU model manifest is missing");
+    using var manifest = JsonDocument.Parse(manifestStream);
+    var files = manifest.RootElement.GetProperty("files");
+    Assert(files.GetProperty("model-q4_0.gguf").GetString() == TaskLogModel.ModelHash &&
+           files.GetProperty("tokenizer.json").GetString() == TaskLogModel.TokenizerHash,
+        "The model import and history cache identify the same weights and tokenizer");
+
     var previousStop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var unused = new TaskLogModel.Session(previousStop.Task);
     Assert(ReferenceEquals(previousStop.Task, unused.StopAsync()), "Stopping an unused session should not enqueue startup.");
@@ -550,6 +712,54 @@ static Task TestExistingConfig()
     manager.Save(config);
     var reloaded = manager.Load();
     Assert(reloaded.UseTaskLogModel && reloaded.UseTaskLogModelForErrors, "new opt-ins survive restart");
+    return Task.CompletedTask;
+}
+
+static Task TestWizardFailureReport()
+{
+    var missingListener = new RdpUnlockSnapshot
+    {
+        IsElevated = true,
+        WrapperState = RdpWrapperState.Installed,
+        ServiceState = RdpServiceState.Running,
+        ListenerState = RdpListenerState.Absent,
+        IniState = RdpSupportState.FullySupported,
+        SupportState = RdpSupportState.RuntimeNotApplied,
+        TermsrvVersion = "10.0.19041.6456",
+        IniUpdated = "2026-11-16",
+    };
+    var verify = new RdpStepRecord { Key = "verify", Title = "内置检测", Outcome = RdpStepOutcome.Fail };
+    var report = InitWizardFailureReport.FromUnlockResult(
+        new RdpOperationResult { Final = missingListener, Steps = [verify] }, missingListener);
+    Assert(report.Location == "启动远程桌面监听" && report.Recommendation.StartsWith("重启电脑"),
+        "A missing listener with an installed component and matched INI should report one listener failure and recommend a reboot.");
+    Assert(new[] { "RDP Wrapper　已安装", "TermService　正在运行", "RDP-Tcp　无监听", "INI　已覆盖当前版本",
+            "10.0.19041.6456", "2026-11-16" }.All(report.KeyDetails.Contains),
+        "The report must preserve the four key readings and version information.");
+
+    var restartFailed = new RdpStepRecord { Key = "service", Title = "重启远程桌面服务", Outcome = RdpStepOutcome.Fail };
+    var rolledBack = InitWizardFailureReport.FromUnlockResult(
+        new RdpOperationResult { Final = missingListener, Steps = [restartFailed, verify] }, missingListener);
+    Assert(rolledBack.Location == restartFailed.Title && rolledBack.Recommendation.Contains("运行日志"),
+        "The failed restart must take precedence over listener readings after recovery.");
+
+    var unreadableListener = new RdpUnlockSnapshot
+    {
+        IsElevated = true,
+        WrapperState = RdpWrapperState.Installed,
+        ServiceState = RdpServiceState.Running,
+        ListenerState = RdpListenerState.Unknown,
+        IniState = RdpSupportState.FullySupported,
+    };
+    var unknown = InitWizardFailureReport.FromUnlockResult(
+        new RdpOperationResult { Final = unreadableListener, Steps = [verify] }, unreadableListener);
+    Assert(unknown.Location == "检查远程桌面监听" && unknown.KeyDetails.Contains("RDP-Tcp　未知"),
+        "An unreadable listener must remain unknown.");
+
+    var blocked = InitWizardFailureReport.FromUnlockResult(
+        new RdpOperationResult { Blocker = RdpOperationBlocker.PendingRecovery }, missingListener);
+    Assert(blocked.Reason.Contains("尚未收尾") && blocked.KeyDetails.Length == 0,
+        "A pending recovery should be reported without borrowing unrelated listener readings.");
     return Task.CompletedTask;
 }
 

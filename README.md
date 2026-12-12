@@ -21,7 +21,7 @@ _✨ 二游脚本统合管理器 ✨_
 
 **会话隔离 · 多路并行 · 远程桌面内嵌**
 
-[Mirror 酱下载](https://mirrorchyan.com/zh/projects?rid=Yomori&source=maaend-release) | [下载最新版](https://github.com/AITNR/Yomori/releases/latest) | [快速上手](#快速上手) | [构建说明](winui3/README.md)
+[官网](https://aitnr.github.io/Yomori/) | [Mirror 酱下载](https://mirrorchyan.com/zh/projects?rid=Yomori&source=maaend-release) | [下载最新版](https://github.com/AITNR/Yomori/releases/latest) | [快速上手](#快速上手) | [构建说明](winui3/README.md)
 
 </div>
 
@@ -75,6 +75,8 @@ Yomori 是面向 Windows 的二游脚本统合管理器。它把脚本配置、�
 「画面」页提供主画面加侧栏和网格布局。可拖动分隔条、交换画面位置并保留布局。网格每页最多显示 4 路，各路可独立全屏，mstscax 纹理画面还可弹为独立窗口。工具栏可注销单个通道或全部通道。
 
 远程桌面支持 **mstscax 纹理**、**mstscax 控件内嵌**、**FreeRDP 内嵌**和 **mstsc 独立窗口**。内嵌画面支持键鼠操作。FreeRDP 可在连接与设备支持时使用硬件解码及 AVC444 GPU 直显，并提供可选的跨会话显存直传。内嵌画面帧率可在「设置 → 开发者」开启。
+
+需要启用本机多用户远程桌面时，在设置的「多用户并发远程桌面（RDP）」中选择「一键解锁」。安装版和绿色版自带 RDP Wrapper。缺少当前 Windows 构建的 INI 时，可以同步配置或手工提交。启用和卸载可能重启本机远程桌面服务，请保存工作后从本机操作。移除 Yomori 前，可先在同一页卸载已启用的 RDP Wrapper。
 
 ## 统计、日志和诊断
 
@@ -133,7 +135,7 @@ Yomori 是面向 Windows 的二游脚本统合管理器。它把脚本配置、�
 
 本项目采用 [GNU General Public License v3.0](LICENSE)。Copyright (c) 2026 YukinoChan。分发程序时须提供对应源码与许可证全文。分发修改版时须按 GPL-3.0 发布并提供对应源码。
 
-发布包包含 FFmpeg、FreeRDP、WinPR、OpenSSL、zlib、cJSON、.NET 与 Windows App SDK 等组件。完整版权声明与许可证见安装目录或发布包中的 `THIRD-PARTY-NOTICES.txt`，也可通过「设置 → 关于 → 开源许可」查看。[第三方组件清单](winui3/third_party/components.json)
+发布包包含 FFmpeg、FreeRDP、WinPR、RDP Wrapper、OpenSSL、zlib、cJSON、.NET 与 Windows App SDK 等组件。完整版权声明与许可证见安装目录或发布包中的 `THIRD-PARTY-NOTICES.txt`，也可通过「设置 → 关于 → 开源许可」查看。[第三方组件清单](winui3/third_party/components.json)
 
 ---
 
