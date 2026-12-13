@@ -7,6 +7,7 @@ namespace Yomori.Services;
 public sealed partial class YomoriMcpServer
 {
     private readonly ConcurrentDictionary<string, FrameStream> _frames = new();
+    private readonly FrameCloseReceipts _frameCloseReceipts = new();
     private readonly SemaphoreSlim _frameLimit = new(8, 8);
     private System.Threading.Timer? _frameTimer;
 
@@ -63,13 +64,17 @@ public sealed partial class YomoriMcpServer
         {
             var s = entry.Value;
             if (!s.Gate.Wait(0)) continue;
-            try { if ((all || s.Expired) && _frames.TryRemove(entry.Key, out _)) s.Dispose(); }
+            try
+            {
+                if ((all || s.Expired) && _frames.TryRemove(entry.Key, out _))
+                    _frameCloseReceipts.DisposeAndRemember(s.Id, s.Dispose);
+            }
             finally { s.Gate.Release(); }
         }
     }
 
     private async Task<FrameStream> OpenFrameAsync(string id, AgentSessionServer server, DirectGpuBridge bridge,
-        string? exe, string format, bool control)
+        string? exe, string format, bool control, int[]? crop = null)
     {
         CancellationToken lifetime;
         lock (_lifecycleGate) lifetime = _listenerCts?.Token ?? throw new InvalidOperationException("MCP 已关闭");
@@ -78,14 +83,14 @@ public sealed partial class YomoriMcpServer
         try
         {
             var (channel, active) = await ResolveExactChannelAsync(id).ConfigureAwait(false);
-            if (channel == null || active != server || (control && !_vm.Config.McpAllowControl))
+            if (channel == null || active != server || !LocalMcpAccess.CanOpen(exe != null, control, _vm.Config.McpAllowControl))
                 throw new InvalidOperationException("目标通道或控制权限不可用");
             var (info, generation, epoch) = await server.CaptureGpuAsync(new McpCallFrame { Op = "gpu_info", ProcessExe = exe }, null, lifetime).ConfigureAwait(false);
             if (!long.TryParse(info.Data, out var luid) || luid == 0 || luid != bridge.PreferredAdapterLuid ||
                 info.FrameSeq != 0 || info.Width != info.SourceWidth || info.Height != info.SourceHeight ||
                 (exe == null ? info.WindowBinding != null || info.Width != bridge.Width || info.Height != bridge.Height : string.IsNullOrEmpty(info.WindowBinding)))
                 throw new InvalidOperationException("无法核验显存源、窗口或适配器，请检查代理版本");
-            slot = new DirectFrameSlot(luid, info.Width, info.Height, channel.User, format);
+            slot = new DirectFrameSlot(luid, info.Width, info.Height, channel.User, format, crop);
             var stream = new FrameStream { Server = server, Bridge = bridge, Generation = generation, Lifetime = lifetime,
                 Epoch = epoch, Luid = luid, Width = info.Width, Height = info.Height, Channel = channel.Id,
                 Slot = slot, Format = format, Exe = exe, Binding = info.WindowBinding, Control = control, Limit = _frameLimit };
@@ -96,7 +101,7 @@ public sealed partial class YomoriMcpServer
     }
 
     private async Task<(McpReplyFrame Reply, string Png)> ReadFrameAsync(FrameStream s, CancellationToken token,
-        int[]? crop = null, int maxWidth = 0, string? lease = null)
+        int maxWidth = 0, string? lease = null)
     {
         await ValidateAsync(s).ConfigureAwait(false);
         var op = s.Format == "png" ? "gpu_png" : s.Control ? "gpu_control" : "gpu_read";
@@ -110,7 +115,7 @@ public sealed partial class YomoriMcpServer
             throw new InvalidOperationException("显存帧序号、目标或尺寸无效");
         CheckAge(r);
         token.ThrowIfCancellationRequested();
-        var png = s.Slot.Deliver(ticks, crop, maxWidth);
+        var png = s.Slot.Deliver(ticks, maxWidth);
         await ValidateAsync(s).ConfigureAwait(false);
         CheckAge(r);
         token.ThrowIfCancellationRequested();
@@ -142,14 +147,11 @@ public sealed partial class YomoriMcpServer
     private async Task<(McpReplyFrame Reply, string? Generation)> CapturePngAsync(string id, AgentSessionServer server,
         DirectGpuBridge bridge, string? exe, int[]? crop, int maxWidth, string? lease)
     {
-        using var s = await OpenFrameAsync(id, server, bridge, exe, "png", false).ConfigureAwait(false);
-        if (crop != null && (crop.Length != 4 || crop[0] < 0 || crop[1] < 0 || crop[2] <= 0 || crop[3] <= 0 ||
-            crop[0] > s.Width - crop[2] || crop[1] > s.Height - crop[3])) throw new InvalidOperationException("裁剪区域超出显存画面");
-        var (source, png) = await ReadFrameAsync(s, s.Lifetime, crop, maxWidth, lease).ConfigureAwait(false);
+        if (exe != null && (crop != null || maxWidth != 0)) throw new InvalidOperationException("窗口观察必须使用原生客户区");
+        using var s = await OpenFrameAsync(id, server, bridge, exe, "png", false, crop).ConfigureAwait(false);
+        var (source, png) = await ReadFrameAsync(s, s.Lifetime, maxWidth, lease).ConfigureAwait(false);
         var r = await ConfirmAsync(s, source).ConfigureAwait(false);
-        var width = crop?[2] ?? s.Width;
-        r.Width = maxWidth > 0 ? Math.Min(width, maxWidth) : width;
-        r.Height = DirectFrameSlot.ScaledHeight(width, crop?[3] ?? s.Height, r.Width);
+        (r.Width, r.Height) = s.Slot.Layout.Scaled(maxWidth);
         r.Data = png;
         return (r, s.Generation);
     }
@@ -185,11 +187,19 @@ public sealed partial class YomoriMcpServer
             return Ok(new { stream = opened.Id, channelId = opened.Channel, sessionGeneration = opened.Generation,
                 width = opened.Width, height = opened.Height, format, scope, forInput = control, adapterLuid = opened.Luid.ToString() });
         }
-        if (!_frames.TryGetValue(Text("stream") ?? "", out var s) || !s.Gate.Wait(0)) return Err("帧流不存在或正在处理请求");
+        var streamId = Text("stream") ?? "";
+        if (!_frames.TryGetValue(streamId, out var s))
+            return _frameCloseReceipts.Confirms(action, streamId)
+                ? Ok(new { stream = streamId, closed = true }) : Err("帧流不存在");
+        if (!s.Gate.Wait(0)) return Err("帧流正在处理请求");
+        bool retire = false;
         try
         {
-            if (!_frames.ContainsKey(s.Id)) return Err("订阅已过期");
-            if (action == "close") { _frames.TryRemove(s.Id, out _); return Ok(new { stream = s.Id, closed = true }); }
+            // The reaper may have acquired and released the gate since TryGetValue.
+            if (!_frames.ContainsKey(s.Id))
+                return _frameCloseReceipts.Confirms(action, streamId)
+                    ? Ok(new { stream = streamId, closed = true }) : Err("订阅已过期");
+            if (action == "close") { retire = true; return Ok(new { stream = s.Id, closed = true }); }
             if (s.Expired) throw new InvalidOperationException("帧流已过期");
             if (action == "release")
             {
@@ -217,12 +227,15 @@ public sealed partial class YomoriMcpServer
                 stride = cpu ? s.Width * 4 : 0, length = cpu ? s.Width * s.Height * 4 + 16 : 0,
                 acquireKey = cpu ? (int?)null : 1, releaseKey = cpu ? (int?)null : 0 });
         }
-        catch { _frames.TryRemove(s.Id, out _); throw; }
+        catch { retire = true; throw; }
         finally
         {
-            if (s.Invalid) _frames.TryRemove(s.Id, out _);
-            if (!_frames.ContainsKey(s.Id)) s.Dispose();
-            s.Gate.Release();
+            try
+            {
+                if ((retire || s.Invalid) && _frames.TryRemove(s.Id, out _))
+                    _frameCloseReceipts.DisposeAndRemember(s.Id, s.Dispose);
+            }
+            finally { s.Gate.Release(); }
         }
     }
 }

@@ -366,6 +366,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw '窗口 MCP 主控回归失败' }
           cargo test --manifest-path winui3/agent-rs/Cargo.toml --lib window_capture::tests
           if ($LASTEXITCODE -ne 0) { throw '窗口绑定代理回归失败' }
+          cargo test --manifest-path winui3/agent-rs/Cargo.toml --lib wgc_capture::export::clock::tests | Tee-Object -Variable clockTests
+          if ($LASTEXITCODE -ne 0 -or -not ($clockTests -match 'test result: ok\. [1-9][0-9]* passed')) { throw 'WGC 源时间回归失败或未执行' }
           cargo test --manifest-path winui3/agent-rs/Cargo.toml --lib window_input::tests
           if ($LASTEXITCODE -ne 0) { throw '窗口输入租约回归失败' }
           cargo test --manifest-path winui3/agent-rs/Cargo.toml --lib proto::tests::window_mcp_wire_contract

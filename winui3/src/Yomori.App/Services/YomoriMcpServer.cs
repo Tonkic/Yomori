@@ -6,8 +6,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
@@ -44,7 +42,7 @@ public sealed partial class YomoriMcpServer : IDisposable
             "按确切通道 ID 和可执行文件名选择唯一前台窗口，返回原生客户区 PNG 与窗口绑定。需新版 Rust 会话代理；失败不返回桌面截图。",
             """{"type":"object","properties":{"channel_id":{"type":"string","minLength":1},"process_exe":{"type":"string","minLength":5,"maxLength":255},"lease_id":{"type":"string","description":"直连 PNG 租约持有者更新输入观察时提供"}},"required":["channel_id","process_exe"],"additionalProperties":false}""",
             readOnly: true, destructive: false, idempotent: true),
-        Tool("yomori_frames", "本机显存帧订阅", "仅支持 direct_gpu，必须配置并发送 Bearer 令牌。默认只读 D3D11。",
+        Tool("yomori_frames", "本机显存帧订阅", "仅支持本机 direct_gpu，默认只读 D3D11。按 yomori_status.frameAccess 判断是否需要 Bearer。AI 看图请使用 yomori_screenshot 的 xywh。",
             """{"type":"object","properties":{"action":{"enum":["open","acquire","release","close"]},"channel_id":{"type":"string"},"scope":{"enum":["channel","window"]},"process_exe":{"type":"string"},"format":{"enum":["d3d11","bgra8"]},"for_input":{"type":"boolean"},"stream":{"type":"string"},"after_seq":{"type":"integer","minimum":0},"source_seq":{"type":"integer","minimum":1},"timeout_ms":{"type":"integer","minimum":1,"maximum":5000}},"required":["action"],"additionalProperties":false}""",
             readOnly: false, destructive: false, idempotent: false),
         Tool("yomori_connect", "连接或断开远程通道",
@@ -72,7 +70,7 @@ public sealed partial class YomoriMcpServer : IDisposable
     private readonly MainViewModel _vm;
     private readonly DispatcherQueue _dispatcher;
     private readonly Action<string> _log;
-    private readonly string _writeToken;
+    private readonly LocalMcpAccess _access;
     private readonly bool _envDisabled, _envEnabled;
     private readonly int? _envPort;
     private readonly string _sessionId = Guid.NewGuid().ToString("N");
@@ -87,7 +85,7 @@ public sealed partial class YomoriMcpServer : IDisposable
     public YomoriMcpServer(MainViewModel vm, DispatcherQueue dispatcher, Action<string> log)
     {
         (_vm, _dispatcher, _log) = (vm, dispatcher, log);
-        _writeToken = (Environment.GetEnvironmentVariable("YOMORI_MCP_TOKEN") ?? string.Empty).Trim();
+        _access = new LocalMcpAccess(Environment.GetEnvironmentVariable("YOMORI_MCP_TOKEN"));
         _envDisabled = EnvFlag("YOMORI_MCP_DISABLE");
         _envEnabled = !_envDisabled && EnvFlag("YOMORI_MCP_ENABLE");
         _envPort = int.TryParse(Environment.GetEnvironmentVariable("YOMORI_MCP_PORT"), out var p) && p is >= 1024 and <= 65535 ? p : null;
@@ -182,15 +180,11 @@ public sealed partial class YomoriMcpServer : IDisposable
     {
         try
         {
-            if (!string.IsNullOrWhiteSpace(ctx.Request.Headers["Origin"]))
+            var request = ctx.Request;
+            if (!LocalMcpAccess.Accept(request.LocalEndPoint, request.RemoteEndPoint, _port,
+                request.Headers["Host"], request.Headers["Origin"]))
             {
-                await WriteJsonAsync(ctx, 403, new { error = "拒绝浏览器 Origin 跨站请求" }).ConfigureAwait(false);
-                return;
-            }
-            var host = ExtractHostname(ctx.Request.Headers["Host"]);
-            if (host.Length > 0 && host is not ("127.0.0.1" or "localhost" or "::1" or "[::1]"))
-            {
-                await WriteJsonAsync(ctx, 403, new { error = $"非法 Host：{host}" }).ConfigureAwait(false);
+                await WriteJsonAsync(ctx, 403, new { error = "仅接受无 Origin 且 Host 与端口匹配的本机回环请求" }).ConfigureAwait(false);
                 return;
             }
 
@@ -293,9 +287,9 @@ public sealed partial class YomoriMcpServer : IDisposable
         var hasArgs = p.TryGetProperty("arguments", out var a) && a.ValueKind == JsonValueKind.Object;
         if (tool == "yomori_frames")
         {
-            if (!hasArgs || !http.IsLocal || _writeToken.Length == 0 ||
-                http.Headers["Authorization"]?.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) != true || !VerifyToken(http))
-                return Err("本机帧订阅需要配置并发送 YOMORI_MCP_TOKEN（Bearer）");
+            if (!hasArgs) return Err("缺少帧操作参数");
+            if (_access.TokenRequired && !_access.Authorized(http.Headers["Authorization"]))
+                return Err("本机已配置 MCP 令牌，请发送有效的 Authorization: Bearer 令牌");
             return await FramesAsync(a).ConfigureAwait(false);
         }
         var args = hasArgs && tool is not ("yomori_window_screenshot" or "yomori_window_input")
@@ -306,7 +300,8 @@ public sealed partial class YomoriMcpServer : IDisposable
         if (!isReadOnly)
         {
             if (!_vm.Config.McpAllowControl) return Err("已在「设置 → 开发者」关闭 MCP 控制权限（当前仅允许只读观察）");
-            if (_writeToken.Length > 0 && !VerifyToken(http)) return Err("MCP 访问令牌无效（请传入 Authorization: Bearer <token> 或 ?token=<token>）");
+            if (_access.TokenRequired && !_access.Authorized(http.Headers["Authorization"],
+                http.Headers["X-Yomori-Mcp-Token"] ?? http.QueryString["token"])) return Err("MCP 访问令牌无效");
         }
 
         return tool switch
@@ -321,15 +316,6 @@ public sealed partial class YomoriMcpServer : IDisposable
             "yomori_stop" => await StopAsync(args).ConfigureAwait(false),
             _ => throw new McpRpcException(-32602, $"未知工具：{tool}"),
         };
-    }
-
-    private bool VerifyToken(HttpListenerRequest http)
-    {
-        var auth = (http.Headers["Authorization"] ?? string.Empty).Trim();
-        var given = auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
-            ? auth["Bearer ".Length..].Trim()
-            : (http.Headers["X-Yomori-Mcp-Token"] ?? http.QueryString["token"] ?? string.Empty).Trim();
-        return given.Length > 0 && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(given), Encoding.UTF8.GetBytes(_writeToken));
     }
 
     private Task<object> StatusAsync(ToolArgs args) => OnUiAsync<object>(() =>
@@ -355,7 +341,10 @@ public sealed partial class YomoriMcpServer : IDisposable
         };
         var takeLogs = Math.Clamp(args.LogLines ?? 15, 0, 100);
         var recentLogs = takeLogs > 0 ? _vm.LogLines.TakeLast(takeLogs).ToList() : new List<string>();
-        return Ok(new { endpoint = Endpoint, clientMode = ClientModes.Normalize(_vm.RdpSettings.ClientMode), controlAllowed = _vm.Config.McpAllowControl, tokenRequired = _writeToken.Length > 0, frameProtocol = "direct_gpu_v1", queue, channels, recentLogs });
+        return Ok(new { endpoint = Endpoint, clientMode = ClientModes.Normalize(_vm.RdpSettings.ClientMode),
+            controlAllowed = _vm.Config.McpAllowControl, tokenRequired = _access.TokenRequired,
+            frameProtocol = "direct_gpu_v1", frameAccess = _access.FrameAccess, frameFormats = new[] { "d3d11", "bgra8" },
+            queue, channels, recentLogs });
     });
 
     private async Task<object> ScreenshotAsync(ToolArgs args)
@@ -674,13 +663,6 @@ public sealed partial class YomoriMcpServer : IDisposable
             },
         };
         return new ChannelRt(c.Id, c.DisplayName, c.User, state, mode, srv?.IsOnline == true, srv?.Implementation ?? "", srv?.AgentVersion ?? "", srv?.Integrity ?? "", srv?.SupportsMcpDesktop == true, c.DesktopWidth, c.DesktopHeight, srv);
-    }
-
-    private static string ExtractHostname(string? rawHost)
-    {
-        var h = (rawHost ?? string.Empty).Trim();
-        if (h.StartsWith('[')) { var c = h.IndexOf(']'); return c > 0 ? h[..(c + 1)] : h; }
-        return h.Split(':')[0].Trim();
     }
 
     private Task<T> OnUiAsync<T>(Func<T> fn)

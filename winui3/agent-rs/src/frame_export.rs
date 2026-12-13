@@ -2,6 +2,11 @@
 use super::*;
 use std::time::{Duration, Instant};
 
+#[path = "frame_clock.rs"]
+mod clock;
+use clock::Candidate;
+pub(crate) use clock::Stamp;
+
 #[link(name = "kernel32")]
 extern "system" {
     fn QueryPerformanceCounter(value: *mut i64) -> i32;
@@ -11,21 +16,18 @@ extern "system" {
 pub(crate) fn ticks() -> Result<i64, String> {
     let (mut count, mut rate) = (0i64, 0i64);
     if unsafe { QueryPerformanceCounter(&mut count) } == 0
-        || unsafe { QueryPerformanceFrequency(&mut rate) } == 0 || rate <= 0 {
+        || unsafe { QueryPerformanceFrequency(&mut rate) } == 0 {
         return Err("WGC 时钟不可用".into());
     }
-    Ok((count as i128 * 10_000_000 / rate as i128) as i64)
+    clock::normalize(count, rate)
 }
 
-fn source_time(frame: *mut c_void, after: i64) -> Result<Option<(i64, i64)>, String> {
+fn source_time(frame: *mut c_void, after: i64) -> Result<Option<Candidate>, String> {
     let mut time = 0i64;
     let get: unsafe extern "system" fn(*mut c_void, *mut i64) -> i32 =
         unsafe { std::mem::transmute(*com_vtbl(frame).add(7)) };
-    if unsafe { get(frame, &mut time) } < 0 || time <= 0 { return Err("缺少 WGC 源时间".into()); }
-    let now = ticks()?;
-    if time > now { return Err("WGC 源时间异常".into()); }
-    if time <= after { return Ok(None); }
-    Ok(Some((time, crate::desktop::now_ms() - (now - time) / 10_000)))
+    if unsafe { get(frame, &mut time) } < 0 { return Err("缺少 WGC 源时间".into()); }
+    Candidate::new(time, after, ticks()?)
 }
 
 struct Com(*mut c_void);
@@ -45,12 +47,13 @@ pub(crate) struct Export {
     pub height: u32,
     pub after: i64,
     pub deadline: Instant,
-    pub done: std::sync::mpsc::SyncSender<Result<(i64, i64), String>>,
+    pub done: std::sync::mpsc::SyncSender<Result<Candidate, String>>,
 }
 
 impl Export {
-    pub(super) fn try_frame(&self, capture: &WgcCapturer, frame: *mut c_void, texture: *mut c_void) -> Result<Option<(i64,i64)>,String> {
-        let Some(stamp) = source_time(frame, self.after)? else { return Ok(None) };
+    // Never sleep on the preview producer. Only the RPC worker can finalize this copy.
+    pub(super) fn try_frame(&self, capture: &WgcCapturer, frame: *mut c_void, texture: *mut c_void) -> Result<Option<Candidate>,String> {
+        let Some(candidate) = source_time(frame, self.after)? else { return Ok(None) };
         if Instant::now() >= self.deadline || !crate::gpu_direct_capture::is_default_input_desktop()
             || crate::gpu_direct_capture::is_lock_or_logon_foreground() {
             return Err("桌面已切换或取帧过期".into());
@@ -60,7 +63,7 @@ impl Export {
         let get: unsafe extern "system" fn(*mut c_void, *mut SizeInt32) -> i32 = unsafe { std::mem::transmute(*com_vtbl(frame).add(8)) };
         if unsafe { get(frame, &mut actual) } < 0 || actual != size { return Err("通道源尺寸变化".into()); }
         copy_to_slot(capture, texture, size, [0,0,self.width as usize,self.height as usize], &self.name)?;
-        Ok(Some(stamp))
+        Ok(Some(candidate))
     }
 }
 
@@ -114,7 +117,7 @@ impl WindowSource {
         Ok(Self { capture, wake, size, _apartment: apartment })
     }
     pub(crate) fn luid(&self) -> i64 { self.capture.adapter_luid() }
-    pub(crate) fn next(&self, after: i64, crop: [usize;4], name: &str, verify: impl Fn() -> Result<(),String>) -> Result<(i64,i64),String> {
+    pub(crate) fn next(&self, after: i64, crop: [usize;4], name: &str, verify: impl Fn() -> Result<(),String>) -> Result<Stamp,String> {
         let deadline = Instant::now() + Duration::from_millis(1200);
         while Instant::now() < deadline {
             let generation = *self.wake.0.lock().map_err(|_| "帧通知失败")?;
@@ -130,7 +133,8 @@ impl WindowSource {
                 continue;
             }
             let frame = Frame(raw);
-            let Some(stamp) = source_time(frame.0, after)? else { continue };
+            let Some(candidate) = source_time(frame.0, after)? else { continue };
+            let stamp = candidate.finish(deadline)?;
             verify()?;
             unsafe {
                 let mut size = SizeInt32::default();
@@ -145,9 +149,11 @@ impl WindowSource {
                 let mut tex = std::ptr::null_mut();
                 if get(access.0,&IID_ID3D11TEXTURE2D,&mut tex) < 0 || tex.is_null() { return Err("缺少窗口纹理".into()); }
                 let texture = Com(tex);
+                if Instant::now() >= deadline { return Err("窗口 GPU 帧复制前已超时".into()); }
                 copy_to_slot(&self.capture,texture.0,size,crop,name)?;
             }
             verify()?;
+            if Instant::now() >= deadline { return Err("窗口 GPU 帧交付前已超时".into()); }
             return Ok(stamp);
         }
         Err("未等到新的窗口 GPU 帧".into())

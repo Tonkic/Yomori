@@ -50,7 +50,8 @@ impl WindowFrames {
         result.unwrap_or_else(|error| desktop::fail_reply(&call.id, error))
     }
 
-    pub(crate) fn gpu_frame(&mut self, call: &desktop::CallParams, exe: Option<&str>, epoch: u64, leased: bool, png_owner: bool) -> Frame {
+    pub(crate) fn gpu_frame(&mut self, call: &desktop::CallParams, exe: Option<&str>, epoch: u64,
+                            leased: bool, png_owner: bool, current: impl FnOnce(i64) -> bool) -> Frame {
         let owner = if call.op == "gpu_control" { call.text.as_str() } else { "" };
         let authorize = exe.is_some() && (call.op == "gpu_control" || (call.op == "gpu_png" && (!leased || png_owner)));
         if authorize && leased && self.input_source != owner {
@@ -84,7 +85,7 @@ impl WindowFrames {
             }
             if (width, height) != (call.width, call.height) || !valid_slot(&call.text)
                 || binding.as_deref().unwrap_or("") != call.key { return Err("显存绑定、尺寸或目标不符".into()); }
-            let (ticks, time) = if exe.is_some() {
+            let stamp = if exe.is_some() {
                 let gpu = self.gpu.as_mut().ok_or("未绑定窗口")?;
                 let (w,h,crop) = gpu.target.window.geometry()?;
                 if gpu.source.as_ref().is_some_and(|s| s.luid() != luid) { return Err("显卡已改变".into()); }
@@ -102,6 +103,7 @@ impl WindowFrames {
             if active_adapter()? != luid || began.elapsed() >= Duration::from_secs(5) {
                 return Err("采集时显卡变化或帧已过期".into());
             }
+            let (ticks, time) = stamp.for_delivery(current)?;
             if authorize {
                 let gpu = self.gpu.as_mut().ok_or("窗口已失效")?;
                 gpu.pending = Some(Pending { name: call.text.clone(), owner: owner.into(), epoch, began, ticks, time, luid });

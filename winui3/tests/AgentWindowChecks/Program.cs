@@ -1,5 +1,59 @@
+using System.Net;
 using System.Net.Sockets;
 using Yomori.Services;
+
+var local = new IPEndPoint(IPAddress.Loopback, 23100);
+var peer = new IPEndPoint(IPAddress.IPv6Loopback, 44000);
+var external = new IPEndPoint(IPAddress.Parse("192.0.2.1"), 23100);
+const string host = "127.0.0.1:23100";
+Require(LocalMcpAccess.Accept(local, peer, 23100, host, null) &&
+    LocalMcpAccess.Accept(local, peer, 23100, "LOCALHOST:23100", null), "Local MCP rejected");
+Require(!LocalMcpAccess.Accept(external, peer, 23100, host, null) &&
+    !LocalMcpAccess.Accept(local, external, 23100, host, null) &&
+    !LocalMcpAccess.Accept(local, peer, 23100, host, "null"), "External endpoint or browser accepted");
+foreach (var invalidHost in new[] { "", "localhost", "localhost:1", "localhost.invalid:23100", "[::1]x:23100" })
+    Require(!LocalMcpAccess.Accept(local, peer, 23100, invalidHost, null), "Invalid Host accepted");
+var anonymous = new LocalMcpAccess(null);
+var protectedAccess = new LocalMcpAccess("fixture");
+Require(anonymous.FrameAccess == "loopback" && anonymous.Authorized(null), "Local frames required a token");
+Require(protectedAccess.FrameAccess == "bearer" && !protectedAccess.Authorized(null) &&
+    !protectedAccess.Authorized("Bearer wrong") && protectedAccess.Authorized("Bearer fixture") &&
+    protectedAccess.Authorized(null, "fixture"), "Explicit token policy changed");
+Require(LocalMcpAccess.CanOpen(false, false, false) && !LocalMcpAccess.CanOpen(false, true, true) &&
+    !LocalMcpAccess.CanOpen(true, true, false) && LocalMcpAccess.CanOpen(true, true, true), "Frame input permission changed");
+var corner = DirectFrameLayout.Create(1920, 1080, "png", [1600, 900, 320, 180]);
+Require(corner == new DirectFrameLayout(1600, 900, 320, 180, 8524800) && corner.Scaled(160) == (160, 90), "ROI shape or budget");
+Require(DirectFrameLayout.Create(1920, 1080, "png", [1919, 1079, 1, 1]).Scaled(64) == (1, 1), "Last pixel lost");
+foreach (var fmt in new[] { "d3d11", "png", "bgra8" })
+{
+    var full = DirectFrameLayout.Create(1920, 1080, fmt, null);
+    Require(full.Scaled(0) == (1920, 1080) && full.Budget == (fmt == "bgra8" ? 24883216 : 16588800), "Full frame budget");
+    foreach (int[] bad in new int[][] { [0, 0], [-1, 0, 1, 1], [0, 0, 0, 1], [0, 1080, 1, 1], [1, 0, int.MaxValue, 1], [int.MaxValue, 1, 2, 3], [0, 0, 1, 1] })
+    {
+        if (fmt == "png" && bad is [0, 0, 1, 1]) continue;
+        try { DirectFrameLayout.Create(1920, 1080, fmt, bad); }
+        catch (InvalidOperationException) { continue; }
+        throw new Exception("Invalid frame region accepted");
+    }
+}
+Console.WriteLine("Local MCP access and GPU readback layout checks passed.");
+
+var receipts = new FrameCloseReceipts();
+var firstStream = Guid.NewGuid().ToString("N");
+var otherStream = Guid.NewGuid().ToString("N");
+Require(!receipts.Confirms("close", firstStream), "Unknown stream confirmed closed");
+try { receipts.DisposeAndRemember(firstStream, () => throw new IOException("fixture")); }
+catch (IOException) { }
+Require(!receipts.Confirms("close", firstStream), "Failed disposal acknowledged");
+receipts.DisposeAndRemember(firstStream, () =>
+    Require(!receipts.Confirms("close", firstStream), "Premature close receipt"));
+Require(receipts.Confirms("close", firstStream) && receipts.Confirms("close", firstStream), "Close not idempotent");
+Require(!receipts.Confirms("close", otherStream) && !receipts.Confirms("acquire", firstStream) &&
+    !receipts.Confirms("release", firstStream), "Close receipt escaped original stream/action");
+for (var i = 0; i < FrameCloseReceipts.Capacity; i++)
+    receipts.DisposeAndRemember(Guid.NewGuid().ToString("N"), () => { });
+Require(!receipts.Confirms("close", firstStream), "Close receipt was not evicted");
+Console.WriteLine("Frame close receipt checks passed.");
 
 const string user = "window-check";
 const string processExe = "sample.exe";

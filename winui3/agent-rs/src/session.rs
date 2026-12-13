@@ -224,6 +224,8 @@ fn once(config: &SessionConfig, shared: &Arc<Shared>) -> Result<String, String> 
         move || {
             let mut windows = WindowFrames::default();
             let mut observed_epoch = None;
+            // Sample the first three clock checks per scope, not every frame.
+            let mut clock_samples = [0u8; 2];
             loop {
                 let work = mcp_rx.recv_timeout(Duration::from_secs(1));
                 windows.expire_capture();
@@ -234,6 +236,7 @@ fn once(config: &SessionConfig, shared: &Arc<Shared>) -> Result<String, String> 
                 };
                 abort_mcp.store(false, Ordering::Release);
                 if closed.load(Ordering::Acquire) { break; }
+                let mut clock_sample = None;
                 let reply = match call.op.as_str() {
                     "window_capabilities" => WindowFrames::capability(call.id),
                     "window_input_capabilities" => desktop::reply_data(call.id, window_input::CAPABILITY.to_string()),
@@ -245,7 +248,19 @@ fn once(config: &SessionConfig, shared: &Arc<Shared>) -> Result<String, String> 
                         let reply = if call.op == "gpu_confirm" {
                             windows.confirm_gpu(&call, epoch, leased)
                         } else {
-                            windows.gpu_frame(&call, process_exe.as_deref(), epoch, leased, png_owner)
+                            windows.gpu_frame(&call, process_exe.as_deref(), epoch, leased, png_owner, |lead| {
+                                if closed.load(Ordering::Acquire) || abort_mcp.load(Ordering::Acquire)
+                                    || owner.window_input.lock().unwrap().epoch() != epoch {
+                                    return false;
+                                }
+                                let window = process_exe.is_some();
+                                let count = &mut clock_samples[window as usize];
+                                if *count < 3 {
+                                    *count += 1;
+                                    clock_sample = Some((if window { "window" } else { "channel" }, lead));
+                                }
+                                true
+                            })
                         };
                         if call.op == "gpu_confirm" && matches!(&reply, Frame::McpReply { ok: true, .. }) {
                             observed_epoch = Some(epoch);
@@ -284,6 +299,9 @@ fn once(config: &SessionConfig, shared: &Arc<Shared>) -> Result<String, String> 
                 };
                 if tx_mcp.send(reply).is_err() {
                     break;
+                }
+                if let Some((scope, lead)) = clock_sample {
+                    owner.log.line(&format!("WGC 源时间已复核：scope={scope}, lead_100ns={lead}"));
                 }
             }
         }

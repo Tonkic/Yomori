@@ -24,20 +24,21 @@ internal sealed class DirectFrameSlot : IDisposable
     private readonly SafeFileHandle? _outputHandle;
     private readonly IntPtr _pixels;
     private readonly int _width, _height;
-    private readonly long _budget;
+    internal DirectFrameLayout Layout { get; }
+    private readonly Vortice.Mathematics.Box? _sourceBox;
     private static long _reserved;
     private int _disposed;
     internal string Target { get; } = @"Global\YomoriFrame_" + Guid.NewGuid().ToString("N");
     internal string Resource { get; } = @"Local\YomoriRead_" + Guid.NewGuid().ToString("N");
 
-    internal DirectFrameSlot(long luid, int width, int height, string user, string format)
+    internal DirectFrameSlot(long luid, int width, int height, string user, string format, int[]? crop)
     {
-        if (width is < 1 or > 8192 || height is < 1 or > 8192 || (long)width * height > 16777216)
-            throw new InvalidOperationException("显存帧尺寸超限");
-        (_width, _height) = (width, height);
+        Layout = DirectFrameLayout.Create(width, height, format, crop);
+        (_width, _height) = (Layout.Width, Layout.Height);
+        if (width != _width || height != _height)
+            _sourceBox = new Vortice.Mathematics.Box(Layout.X, Layout.Y, 0, Layout.X + _width, Layout.Y + _height, 1);
         var bytes = checked(width * height * 4);
-        _budget = format == "bgra8" ? bytes * 3L + 16 : bytes * 2L;
-        var total = Interlocked.Add(ref _reserved, _budget);
+        var total = Interlocked.Add(ref _reserved, Layout.Budget);
         try
         {
             if (total > 256L * 1024 * 1024) throw new InvalidOperationException("显存取帧缓冲区预算已满");
@@ -63,6 +64,8 @@ internal sealed class DirectFrameSlot : IDisposable
             }
             else
             {
+                desc.Width = (uint)_width;
+                desc.Height = (uint)_height;
                 desc.MiscFlags = 0;
                 desc.BindFlags = 0;
                 desc.Usage = ResourceUsage.Staging;
@@ -136,9 +139,14 @@ internal sealed class DirectFrameSlot : IDisposable
         if (_reader != null) Transfer(_reader, 0, 0, static () => { });
     }
 
-    internal unsafe string Deliver(long sourceSeq, int[]? crop = null, int? maxWidth = null)
+    internal unsafe string Deliver(long sourceSeq, int maxWidth)
     {
-        void Copy() { _context.CopyResource(_output, _input); _context.Flush(); }
+        void Copy()
+        {
+            if (_sourceBox is { } box) _context.CopySubresourceRegion(_output, 0, 0, 0, 0, _input, 0, box);
+            else _context.CopyResource(_output, _input);
+            _context.Flush();
+        }
         if (_reader != null)
         {
             Transfer(_reader, 0, 1, () => Transfer(_writer, 1, 0, Copy));
@@ -163,21 +171,16 @@ internal sealed class DirectFrameSlot : IDisposable
                 return string.Empty;
             }
             using var image = new Bitmap(_width, _height, stride, PixelFormat.Format32bppRgb, mapped.DataPointer);
-            var rect = crop is null ? new Rectangle(0, 0, _width, _height) : new Rectangle(crop[0], crop[1], crop[2], crop[3]);
-            using var region = crop is null ? null : image.Clone(rect, PixelFormat.Format32bppRgb);
-            var width = maxWidth is > 0 ? Math.Min(maxWidth.Value, rect.Width) : rect.Width;
-            var height = ScaledHeight(rect.Width, rect.Height, width);
-            using var scaled = width == rect.Width ? null : new Bitmap(region ?? image, width, height);
+            var (width, height) = Layout.Scaled(maxWidth);
+            using var scaled = width == _width ? null : new Bitmap(image, width, height);
             using var png = new MemoryStream();
-            (scaled ?? region ?? image).Save(png, ImageFormat.Png);
+            (scaled ?? image).Save(png, ImageFormat.Png);
             if (png.Length > (AgentProtocol.MaxShotLineBytes - 1024) / 4 * 3)
                 throw new InvalidOperationException("PNG 超过协议上限，请缩小截取区域");
             return Convert.ToBase64String(png.GetBuffer(), 0, checked((int)png.Length));
         }
         finally { _context.Unmap(_output, 0); }
     }
-
-    internal static int ScaledHeight(int w, int h, int width) => Math.Max(1, (int)(((long)h * width + w / 2) / w));
 
     public void Dispose()
     {
@@ -186,7 +189,7 @@ internal sealed class DirectFrameSlot : IDisposable
         _outputHandle?.Dispose(); _inputHandle?.Dispose();
         _reader?.Dispose(); _writer?.Dispose();
         _output?.Dispose(); _input?.Dispose(); _context?.Dispose(); _device?.Dispose();
-        Interlocked.Add(ref _reserved, -_budget);
+        Interlocked.Add(ref _reserved, -Layout.Budget);
     }
 
     [DllImport("kernel32", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]

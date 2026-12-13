@@ -498,21 +498,24 @@ pub(crate) fn active_adapter() -> Result<i64, String> {
     Ok(luid)
 }
 
-pub(crate) fn export_frame(name: String, width: u32, height: u32) -> Result<(i64, i64), String> {
+pub(crate) fn export_frame(name: String, width: u32, height: u32) -> Result<crate::wgc_capture::export::Stamp, String> {
     use crate::wgc_capture::export::{ticks, Export};
     let (done, result) = std::sync::mpsc::sync_channel(1);
-    let timeout = Duration::from_millis(1200);
+    let deadline = Instant::now() + Duration::from_millis(1200);
     {
         let guard = publisher_slot().lock().map_err(|_| "显存发布器不可用")?;
         let p = guard.as_ref().ok_or("显存发布器已关闭")?;
-        p.exports.try_send(Export { name, width, height, after: ticks()?, deadline: Instant::now() + timeout, done })
+        p.exports.try_send(Export { name, width, height, after: ticks()?, deadline, done })
             .map_err(|_| "显存取帧忙或已关闭")?;
         if let Ok(mut seq) = p.wake.0.lock() {
             *seq = seq.wrapping_add(1);
             p.wake.1.notify_all();
         };
     }
-    result.recv_timeout(timeout).map_err(|_| "等待新桌面显存帧超时或连接已断开")?
+    // The private slot is not delivered to a reader until this RPC succeeds.
+    let candidate = result.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|_| "等待新桌面显存帧超时或连接已断开")??;
+    candidate.finish(deadline)
 }
 
 pub fn notify_input_activity() {
