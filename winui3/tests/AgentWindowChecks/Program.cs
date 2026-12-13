@@ -2,6 +2,84 @@ using System.Net;
 using System.Net.Sockets;
 using Yomori.Services;
 
+{
+    static System.Text.Json.JsonElement Fields(string extra) => System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(
+        "{\"channel_id\":\"a\",\"process_exe\":\"app.exe\"," + extra + "}");
+    var observer = Fields("\"adapter_luid\":\"1\",\"access\":\"observe\"");
+    var control = Fields("\"adapter_luid\":\"1\",\"access\":\"control\"");
+    Require(WindowFrameOpen.TryParse(observer, out _) && !WindowFrameOpen.TryParse(control, out _), "Pipe access isolation");
+    Require(WindowFrameOpen.TryParse(control, out _, "png") && WindowFrameOpen.TryParse(control, out _, "slot"), "Control negotiation");
+    Require(!WindowFrameOpen.TryParse(Fields("\"adapter_luid\":\"1\",\"access\":\"observe\",\"lease_id\":\"x\""), out _, "png"), "Observation with lease");
+    Require(WindowActivation.TryParse(Fields("\"x\":0,\"y\":0"), out _, "pick"), "Explicit pick");
+    Require(WindowActivation.TryParse(Fields("\"method\":\"restore\""), out _), "Explicit restore");
+    foreach (var extra in new[] { "\"method\":\"pointer\",\"x\":0,\"y\":0", "\"method\":\"restore\",\"x\":2", "\"window_ref\":\"0\"", "\"method\":\"restore\",\"method\":\"foreground\"" })
+        Require(!WindowActivation.TryParse(Fields(extra), out _), "Unsafe action selector");
+}
+
+foreach (var invalid in new[] { "{}", "[]", """{"channel_id":"a","process_exe":"*.exe"}""",
+    """{"channel_id":"a","process_exe":"dir/app.exe"}""", """{"channel_id":"a","channel_id":"b","process_exe":"app.exe"}""",
+    """{"channel_id":"a","process_exe":"app.exe","x":0}""", """{"channel_id":" a","process_exe":"app.exe"}""" })
+{
+    using var doc = System.Text.Json.JsonDocument.Parse(invalid);
+    Require(!WindowActivation.TryParse(doc.RootElement, out _), "Invalid activation selector accepted");
+}
+using (var valid = System.Text.Json.JsonDocument.Parse("""{"channel_id":"a","process_exe":"sample.exe"}"""))
+    Require(WindowActivation.TryParse(valid.RootElement, out var parsed) && parsed == new WindowActivation("a", "sample.exe"), "Activation selector");
+
+using (var argsDoc = System.Text.Json.JsonDocument.Parse("""{"channel_id":"a","process_exe":"app.exe","adapter_luid":"-123"}"""))
+{
+    Require(WindowFrameOpen.TryParse(argsDoc.RootElement, out var request) && request.Luid == -123 &&
+        request.Channel == "a" && request.Exe == "app.exe", "Explicit window request rejected");
+    foreach (var extra in new[] { "\"for_input\":true", "\"scope\":\"channel\"", "\"adapter_luid\":\"2\"", "\"format\":\"png\"" })
+    {
+        using var invalid = System.Text.Json.JsonDocument.Parse(argsDoc.RootElement.GetRawText()[..^1] + "," + extra + "}");
+        Require(!WindowFrameOpen.TryParse(invalid.RootElement, out _), "Unexpected or duplicate open field");
+    }
+    foreach (var bad in new[] { "0", " 1", "01", "+1", "9223372036854775808", "" })
+    {
+        using var invalid = System.Text.Json.JsonDocument.Parse(argsDoc.RootElement.GetRawText().Replace("-123", bad));
+        Require(!WindowFrameOpen.TryParse(invalid.RootElement, out _), "Noncanonical LUID");
+    }
+}
+var traceLines = new List<string>();
+var timing = new FrameTimings(traceLines.Add, true, false, false);
+timing.Agent(null);
+timing.Agent([1, 2]);
+timing.Agent([7, 8000, 4000, null, -1]);
+for (int sample = 0; sample < 1024; ++sample) timing.Add(FrameTimings.Stage.Submit, sample);
+timing.Failed(new TimeoutException("sensitive"));
+timing.Failed(new OperationCanceledException());
+timing.Report();
+timing.Report();
+var trace = traceLines.Single();
+Require(trace.Contains("Submit=1024:767/998/1018") && trace.Contains("AgentWork=1:8000/8000/8000") &&
+    trace.Contains("failed=2 cancelled=1 timeouts=1") && !trace.Contains("sensitive") &&
+    !trace.Contains("Export=") && !trace.Contains("Clock="), "Frame diagnostics bounds or redaction");
+new FrameTimings(_ => throw new IOException(), false, false, true).Report();
+var timingProbe = new McpCallFrame { Op = "gpu_read" };
+Require(!AgentProtocol.Serialize(timingProbe).Contains("frameTiming"), "Unexpected timing by default");
+timingProbe.FrameTiming = true;
+Require(AgentProtocol.Deserialize(AgentProtocol.Serialize(timingProbe)) is McpCallFrame { FrameTiming: true }, "Timing flag");
+var measured = new McpReplyFrame { FrameTimingUs = [1, 2, 3, 4, null] };
+Require(AgentProtocol.Deserialize(AgentProtocol.Serialize(measured)) is McpReplyFrame { FrameTimingUs: [1, 2, 3, 4, null] }, "Timing reply");
+Require(!AgentProtocol.Serialize(new McpReplyFrame()).Contains("frameTiming"), "Unexpected reply timing");
+var failures = new FrameTimings(traceLines.Add, true, true, false);
+failures.Agent([1, 2, 3, 4, 5], confirm: true);
+failures.Agent([null, 60_000_001, null, null, null]);
+try
+{
+    using var elapsed = new FrameTimings.Span(failures, FrameTimings.Stage.Acquire);
+    throw new OperationCanceledException();
+}
+catch (OperationCanceledException ex) { failures.Failed(ex, deadline: true); }
+failures.Invalidated(true);
+failures.Invalidated(false);
+failures.Discard();
+failures.Report();
+Require(traceLines.Last().Contains("failed=3 cancelled=0 timeouts=1 expired=1 changed=1 discarded=1") &&
+    traceLines.Last().Contains("Acquire=1:") && traceLines.Last().Contains("ConfirmWork=1:2/2/2") &&
+    !traceLines.Last().Contains("AgentWork=") && !traceLines.Last().Contains("NewFrame="), "Failed request timing");
+
 var local = new IPEndPoint(IPAddress.Loopback, 23100);
 var peer = new IPEndPoint(IPAddress.IPv6Loopback, 44000);
 var external = new IPEndPoint(IPAddress.Parse("192.0.2.1"), 23100);
@@ -55,6 +133,40 @@ for (var i = 0; i < FrameCloseReceipts.Capacity; i++)
 Require(!receipts.Confirms("close", firstStream), "Close receipt was not evicted");
 Console.WriteLine("Frame close receipt checks passed.");
 
+// Stop can arrive after the last validity check, before the owner exits.
+using (var capacity = new SemaphoreSlim(8, 8))
+{
+    for (int pass = 0; pass < 2; pass++)
+    {
+        var gates = Enumerable.Range(0, 8).Select(_ => new FrameUseGate()).ToArray();
+        foreach (var gate in gates)
+            Require(capacity.Wait(0) && gate.TryEnter() && !gate.TryEnter(), "Concurrent slot use");
+        foreach (var gate in gates)
+        {
+            Require(!gate.RequestRetirement(), "Stop disposed an active slot");
+            Require(gate.Exit(false), "Busy frame skipped by stop was never retired");
+            capacity.Release();
+            Require(!gate.TryEnter() && !gate.RequestRetirement(), "Retired slot reopened or released twice");
+        }
+        Require(capacity.CurrentCount == 8, "Restart lost frame capacity");
+    }
+}
+var reusable = new FrameUseGate();
+Require(reusable.TryEnter() && !reusable.Exit(false) && reusable.TryEnter() && reusable.Exit(true), "Request retirement");
+for (var i = 0; i < 256; i++)
+{
+    var gate = new FrameUseGate();
+    Require(gate.TryEnter(), "Fresh gate rejected");
+    var releases = 0;
+    Parallel.Invoke(() => { if (gate.Exit(false)) Interlocked.Increment(ref releases); },
+        () => { if (gate.RequestRetirement()) Interlocked.Increment(ref releases); });
+    Require(releases == 1 && !gate.TryEnter(), "Concurrent retire must have exactly one owner");
+}
+Console.WriteLine("Frame stop and retirement checks passed.");
+await ReadOnlyFrameChecks.Run();
+await WindowFrameFanoutChecks.Run();
+await LocalFramePipeChecks.Run();
+
 const string user = "window-check";
 const string processExe = "sample.exe";
 var keyPath = Path.GetTempFileName();
@@ -78,9 +190,14 @@ try
     Require(info.ProcessExe == processExe, "GPU scope lost on wire");
     legacy.Reply(info, false, "", "unknown op");
     await ExpectRejection(gpu);
-    var probe = server.CaptureGpuAsync(new McpCallFrame { Op = "gpu_info" }, null, deadline.Token);
-    legacy.Reply(legacy.Expect("gpu_info"), true, "123");
+    var legacyTiming = new FrameTimings(traceLines.Add, false, false, false);
+    var probe = server.CaptureGpuAsync(new McpCallFrame { Op = "gpu_info" }, null, deadline.Token, timings: legacyTiming);
+    var legacyCall = legacy.Expect("gpu_info");
+    Require(legacyCall.FrameTiming, "Missing diagnostic request");
+    legacy.Reply(legacyCall, true, "123");
     var (_, pinned, epoch) = await probe;
+    legacyTiming.Report();
+    Require(traceLines.Last().Contains("CaptureRpc=1:") && !traceLines.Last().Contains("AgentWork="), "Legacy reply");
     const string ready = """{"active":true,"gpuShared":true,"adapterLuid":123,"sharedTexture":"present:123:a","fatal":false}""";
     const string settling = """{"active":true,"gpuShared":false,"adapterLuid":0,"sharedTexture":"present:123:a","fatal":false,"desktopState":"settling"}""";
     DirectGpuReadiness Binding() => new(server, pinned, "present:123:a", 123, 0);
@@ -154,6 +271,39 @@ try
     var (frame2, generation2) = await Capture(second, negotiate: true, "second-binding");
     Require(frame2.Ok && frame2.WindowBinding == "second-binding" && generation2 != generation1
         && server.IsCurrentGeneration(generation2), "The new connection must negotiate and use a new generation");
+
+    int retired = 0;
+    bool authorized = true;
+    Task<McpReplyFrame> Activate(uint session = 73) => server.ActivateWindowAsync(generation2!,
+        server.CaptureEpoch(generation2!)!.Value, session, processExe, () => authorized, () => retired++, deadline.Token);
+    Require(!(await Activate(72)).Ok, "Wrong Windows session");
+    var unsupported = Activate();
+    second.Reply(second.Expect("window_activate_capabilities"), false, "", "unknown");
+    Require(!(await unsupported).Ok && retired == 0, "Legacy activation must not close streams");
+    var revoked = Activate();
+    var activationProbe = second.Expect("window_activate_capabilities");
+    authorized = false;
+    second.Reply(activationProbe, true, "window_activate_v1");
+    Require(!(await revoked).Ok && retired == 0, "Control revoked during activation");
+    authorized = true;
+    var stopped = Activate();
+    var paused = second.Expect("window_activate_capabilities");
+    server.RevokeCaptures();
+    second.Reply(paused, true, "window_activate_v1");
+    Require(!(await stopped).Ok && retired == 0, "Activation survived stop");
+    var oldEpoch = server.CaptureEpoch(generation2!);
+    var activation = Activate();
+    second.Reply(second.Expect("window_activate_capabilities"), true, "window_activate_v1");
+    var focus = second.Expect("window_activate");
+    Require(focus.ProcessExe == processExe && focus.WindowInput == null && retired == 1 &&
+        oldEpoch != server.CaptureEpoch(generation2!) && !(await Activate()).Ok, "Activation isolation");
+    second.Reply(focus, true, "activated");
+    Require((await activation).Ok, "Activation status lost");
+    var unknown = Activate();
+    second.Reply(second.Expect("window_activate_capabilities"), true, "window_activate_v1");
+    second.Reply(second.Expect("window_activate"), true, "invalid");
+    Require((await unknown).DeliveryUncertain, "Unknown activation receipt accepted");
+    Console.WriteLine("Window activation protocol checks passed.");
 
     McpCallFrame Press() => new() { Op = "window_input", Key = "W",
         WindowInput = new WindowInputFrame { Action = "key_down", Binding = "second-binding", FrameSeq = 2, LeaseId = "mock-lease" } };
@@ -259,7 +409,7 @@ sealed class FakeAgent : IDisposable
         var challenge = (ChallengeFrame)_reader.ReadFrame()!;
         var nonce = new byte[16];
         _writer.Write(new AuthFrame { Mac = Convert.ToBase64String(AgentKeyStore.ComputeMac(key, Convert.FromBase64String(challenge.Nonce), nonce)), AgentNonce = Convert.ToBase64String(nonce) });
-        _writer.Write(new HelloFrame { AgentVersion = "3.2.5", Impl = "rust", User = user });
+        _writer.Write(new HelloFrame { AgentVersion = "3.2.5", Impl = "rust", User = user, SessionId = 73 });
         if (_reader.ReadFrame() is not HelloOkFrame) throw new InvalidOperationException("Mock agent denied");
     }
 

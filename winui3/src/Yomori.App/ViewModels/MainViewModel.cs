@@ -2523,6 +2523,8 @@ public sealed partial class MainViewModel : ObservableObject
         return (session.PausedByController ? ChannelRunAction.Resume : ChannelRunAction.Pause, canPause, true, true);
     }
 
+    internal bool CanActivateWindow(string id) => _pendingScriptStarts == 0 && ActiveRunForScope(id) is null;
+
     private RdpChannelSession? ActiveRunForScope(string id) => _sessions.FirstOrDefault(session =>
         !session.CompletionReported && string.Equals(session.ChannelId, id, StringComparison.OrdinalIgnoreCase));
 

@@ -126,6 +126,7 @@ pub fn execute(call: CallParams, abort: &AtomicBool) -> Frame {
                     id: call.id, ok: true, error: String::new(), width: call.width, height: call.height,
                     source_width: 0, source_height: 0, frame_seq: 0, captured_at_ms: now_ms(), data: msg,
                     window_binding: None,
+                    frame_timing_us: None,
                 },
                 Err(err) => fail_reply(&call.id, err),
             }
@@ -135,6 +136,7 @@ pub fn execute(call: CallParams, abort: &AtomicBool) -> Frame {
                 id: call.id, ok: true, error: String::new(), width: call.width, height: call.height,
                 source_width: 0, source_height: 0, frame_seq: 0, captured_at_ms: now_ms(), data: msg,
                 window_binding: None,
+                frame_timing_us: None,
             },
             Err(err) => fail_reply(&call.id, err),
         },
@@ -143,6 +145,7 @@ pub fn execute(call: CallParams, abort: &AtomicBool) -> Frame {
                 id: call.id, ok: true, error: String::new(), width: call.width, height: call.height,
                 source_width: 0, source_height: 0, frame_seq: 0, captured_at_ms: now_ms(), data: msg,
                 window_binding: None,
+                frame_timing_us: None,
             },
             Err(err) => fail_reply(&call.id, err),
         },
@@ -155,6 +158,7 @@ pub fn execute(call: CallParams, abort: &AtomicBool) -> Frame {
             source_width: 0, source_height: 0, frame_seq: 0, captured_at_ms: now_ms(),
             data: crate::gpu_direct_capture::publisher_status_json(),
             window_binding: None,
+            frame_timing_us: None,
         },
         _ => fail_reply(&call.id, format!("未知桌面操作：{}", call.op)),
     }
@@ -251,6 +255,7 @@ fn capture_screen(call: &CallParams) -> Frame {
             frame_seq: FRAME_SEQ.fetch_add(1, Ordering::Relaxed) + 1,
             captured_at_ms: now_ms(), data: secret::base64_encode(&png),
             window_binding: None,
+            frame_timing_us: None,
         },
         Err(err) => fail_reply(&call.id, err),
     }
@@ -569,6 +574,7 @@ pub(crate) fn window_pointer(x: i32, y: i32, action: WindowPointer) -> Result<()
 
 pub(crate) fn reply_data(id: String, data: String) -> Frame {
     Frame::McpReply { id, ok: true, error: String::new(), width: 0, height: 0, source_width: 0,
+        frame_timing_us: None,
         source_height: 0, frame_seq: 0, captured_at_ms: now_ms(), data, window_binding: None }
 }
 pub fn now_ms() -> i64 {
@@ -576,11 +582,11 @@ pub fn now_ms() -> i64 {
 }
 
 fn ok_reply(id: &str, sw: i32, sh: i32) -> Frame {
-    Frame::McpReply { id: id.to_string(), ok: true, error: String::new(), width: 0, height: 0, source_width: sw, source_height: sh, frame_seq: 0, captured_at_ms: now_ms(), data: String::new(), window_binding: None }
+    Frame::McpReply { id: id.to_string(), ok: true, error: String::new(), width: 0, height: 0, source_width: sw, source_height: sh, frame_seq: 0, captured_at_ms: now_ms(), data: String::new(), window_binding: None, frame_timing_us: None }
 }
 
 pub(crate) fn fail_reply(id: &str, error: impl Into<String>) -> Frame {
-    Frame::McpReply { id: id.to_string(), ok: false, error: error.into(), width: 0, height: 0, source_width: 0, source_height: 0, frame_seq: 0, captured_at_ms: now_ms(), data: String::new(), window_binding: None }
+    Frame::McpReply { id: id.to_string(), ok: false, error: error.into(), width: 0, height: 0, source_width: 0, source_height: 0, frame_seq: 0, captured_at_ms: now_ms(), data: String::new(), window_binding: None, frame_timing_us: None }
 }
 
 #[cfg(test)]

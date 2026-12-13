@@ -226,10 +226,12 @@ fn once(config: &SessionConfig, shared: &Arc<Shared>) -> Result<String, String> 
             let mut observed_epoch = None;
             // Sample the first three clock checks per scope, not every frame.
             let mut clock_samples = [0u8; 2];
+            let mut last_failure = None::<Instant>;
+            let mut identity_samples = Vec::<u64>::new();
             loop {
                 let work = mcp_rx.recv_timeout(Duration::from_secs(1));
                 windows.expire_capture();
-                let McpWork { call, process_exe, window_input, queued } = match work {
+                let McpWork { call, process_exe, window_input, queued, timing_start } = match work {
                     Ok(work) => work,
                     Err(mpsc::RecvTimeoutError::Timeout) => continue,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -237,20 +239,61 @@ fn once(config: &SessionConfig, shared: &Arc<Shared>) -> Result<String, String> 
                 abort_mcp.store(false, Ordering::Release);
                 if closed.load(Ordering::Acquire) { break; }
                 let mut clock_sample = None;
+                windows.sync_window_epoch(owner.window_input.lock().unwrap().epoch());
                 let reply = match call.op.as_str() {
+                    "window_v2_capabilities" => desktop::reply_data(call.id,"window_v2".into()),
+                    "windows_list" | "window_v2_action" => {
+                        let exe=process_exe.as_deref().unwrap_or_default();
+                        let result=if call.op=="windows_list" {windows.list_windows(exe)} else {
+                            windows.action_v2(exe,&call,queued,&owner.window_input,||closed.load(Ordering::Acquire)||abort_mcp.load(Ordering::Acquire)||owner.busy.load(Ordering::SeqCst))
+                        };
+                        match result {Ok(data)=>desktop::reply_data(call.id,data),Err(e)=>desktop::fail_reply(&call.id,e)}
+                    }
+                    "gpu_v2_info" | "gpu_v2_read" | "gpu_v2_png" | "gpu_v2_confirm" => {
+                        let (epoch,leased,owns)={let s=owner.window_input.lock().unwrap();(s.epoch(),s.blocks_legacy(),s.owns_lease(&call.button))};
+                        windows.sync_window_epoch(epoch);
+                        if call.op=="gpu_v2_confirm" {
+                            let r=windows.confirm_gpu(&call,epoch,leased,owns);
+                            if matches!(&r,Frame::McpReply{ok:true,..}){observed_epoch=Some(epoch)} r
+                        }else{
+                            windows.gpu_v2(&call,process_exe.as_deref().unwrap_or_default(),epoch,leased,owns,|_| !closed.load(Ordering::Acquire)&&!abort_mcp.load(Ordering::Acquire)&&owner.window_input.lock().unwrap().epoch()==epoch)
+                                .unwrap_or_else(|e|desktop::fail_reply(&call.id,e))
+                        }
+                    }
                     "window_capabilities" => WindowFrames::capability(call.id),
                     "window_input_capabilities" => desktop::reply_data(call.id, window_input::CAPABILITY.to_string()),
-                    "gpu_info" | "gpu_read" | "gpu_control" | "gpu_png" | "gpu_confirm" => {
+                    "window_activate_capabilities" => {
+                        let state = owner.window_input.lock().unwrap();
+                        if state.blocks_legacy() || owner.busy.load(Ordering::SeqCst) {
+                            desktop::fail_reply(&call.id, "WINDOW_BUSY")
+                        } else { desktop::reply_data(call.id, "window_activate_v1".into()) }
+                    }
+                    "window_activate" => {
+                        let result = windows.activate(process_exe.as_deref(), queued, &owner.window_input,
+                            || closed.load(Ordering::Acquire) || abort_mcp.load(Ordering::Acquire)
+                                || owner.busy.load(Ordering::SeqCst));
+                        match result {
+                            Ok(status) => desktop::reply_data(call.id, status.to_string()),
+                            Err(error) => desktop::fail_reply(&call.id, error),
+                        }
+                    }
+                    "gpu_window_info" | "gpu_window_read" | "gpu_info" | "gpu_read" | "gpu_control" | "gpu_png" | "gpu_confirm" => {
+                        let started = Instant::now();
+                        let mut timing = timing_start.map(|_| crate::wgc_capture::export::CaptureTimes::default());
+                        let mut cancelled_by = None;
                         let (epoch, leased, png_owner) = {
                             let input = owner.window_input.lock().unwrap();
                             (input.epoch(), input.blocks_legacy(), input.owns_lease(&call.button))
                         };
-                        let reply = if call.op == "gpu_confirm" {
-                            windows.confirm_gpu(&call, epoch, leased)
+                        let mut reply = if call.op == "gpu_confirm" {
+                            windows.confirm_gpu(&call, epoch, leased, png_owner)
                         } else {
-                            windows.gpu_frame(&call, process_exe.as_deref(), epoch, leased, png_owner, |lead| {
-                                if closed.load(Ordering::Acquire) || abort_mcp.load(Ordering::Acquire)
-                                    || owner.window_input.lock().unwrap().epoch() != epoch {
+                            windows.gpu_frame(&call, process_exe.as_deref(), epoch, leased, png_owner, timing.as_mut(), |lead| {
+                                cancelled_by = if closed.load(Ordering::Acquire) { Some("disconnect") }
+                                    else if abort_mcp.load(Ordering::Acquire) { Some("cancel") }
+                                    else if owner.window_input.lock().unwrap().epoch() != epoch { Some("epoch") }
+                                    else { None };
+                                if cancelled_by.is_some() {
                                     return false;
                                 }
                                 let window = process_exe.is_some();
@@ -262,8 +305,37 @@ fn once(config: &SessionConfig, shared: &Arc<Shared>) -> Result<String, String> 
                                 true
                             })
                         };
+                        if let (Some(enqueued), Some(t), Frame::McpReply { frame_timing_us, .. }) =
+                            (timing_start, timing, &mut reply) {
+                            *frame_timing_us = Some([Some(started.duration_since(enqueued).as_micros() as u64),
+                                Some(started.elapsed().as_micros() as u64), t.wait, t.clock, t.export]);
+                            if let Some(us) = t.identity.filter(|_| matches!(call.op.as_str(), "gpu_read" | "gpu_window_read")) {
+                                identity_samples.push(us);
+                                if identity_samples.len() == 100 {
+                                    identity_samples.sort_unstable();
+                                    owner.log.line(&format!("[window-identity-us] n=100 p50={} p95={} p99={}",
+                                        identity_samples[49], identity_samples[94], identity_samples[98]));
+                                    identity_samples.clear();
+                                }
+                            }
+                        }
                         if call.op == "gpu_confirm" && matches!(&reply, Frame::McpReply { ok: true, .. }) {
                             observed_epoch = Some(epoch);
+                        }
+                        if let Frame::McpReply { ok: false, error, .. } = &reply {
+                            if last_failure.is_none_or(|last| last.elapsed() >= Duration::from_secs(10)) {
+                                let reason = cancelled_by.unwrap_or_else(|| {
+                                    if error == "未等到新的窗口 GPU 帧" { "no-new-frame" }
+                                    else if error.starts_with("WGC 取帧剩余时间不足") { "clock-budget" }
+                                    else if error.contains("超时") { "timeout" }
+                                    else if error.contains("过期") { "expired" }
+                                    else { "rejected" }
+                                });
+                                let scope = if process_exe.is_some() || call.op == "gpu_confirm" { "window" } else { "channel" };
+                                owner.log.line(&format!("GPU 请求未交付：scope={scope}, op={}, reason={reason}, elapsed_ms={}",
+                                    call.op, started.elapsed().as_millis()));
+                                last_failure = Some(Instant::now());
+                            }
                         }
                         reply
                     }
@@ -318,7 +390,7 @@ fn once(config: &SessionConfig, shared: &Arc<Shared>) -> Result<String, String> 
     );
     mcp_closed.store(true, Ordering::Release);
     mcp_abort.store(true, Ordering::Release);
-    if let Err(error) = shared.window_input.lock().unwrap().stop() { shared.log.line(&error); }
+    if let Err(error) = shared.window_input.lock().unwrap().disconnect() { shared.log.line(&error); }
     crate::gpu_direct_capture::stop_publisher();
     drop(mcp_tx);
     let _ = mcp_worker.join();
@@ -422,6 +494,7 @@ struct McpWork {
     process_exe: Option<String>,
     window_input: Option<WindowInput>,
     queued: Option<(u64, Instant)>,
+    timing_start: Option<Instant>,
 }
 
 fn read_loop<R: std::io::Read>(
@@ -502,10 +575,12 @@ fn read_loop<R: std::io::Read>(
             Frame::McpCall {
                 id, op, x, y, end_x, end_y, width, height, max_width,
                 delta, scancode, extended, hold_ms, button, key, text,
-                process_exe, window_input,
+                process_exe, window_input, frame_timing,
             } => {
                 let normalized = op.trim().to_ascii_lowercase();
-                if process_exe.is_some() && !matches!(normalized.as_str(), "observe_window" | "gpu_info" | "gpu_read" | "gpu_control" | "gpu_png")
+                let requires_window = matches!(normalized.as_str(), "windows_list" | "window_v2_action" | "gpu_v2_info" | "gpu_v2_read" | "gpu_v2_png" | "window_activate" | "gpu_window_info" | "gpu_window_read");
+                if process_exe.is_some() && !requires_window && !matches!(normalized.as_str(), "observe_window" | "gpu_info" | "gpu_read" | "gpu_control" | "gpu_png")
+                    || process_exe.is_none() && requires_window
                     || window_input.is_some() && normalized != "window_input" {
                     let _ = tx.send(desktop::fail_reply(&id, "窗口参数与操作不匹配"));
                 } else if matches!(normalized.as_str(), "abort" | "release_all" | "window_input_stop") {
@@ -517,11 +592,12 @@ fn read_loop<R: std::io::Read>(
                         Err(error) => desktop::fail_reply(&id, error),
                     });
                 } else {
-                    let queued = (normalized == "window_input").then(|| (shared.window_input.lock().unwrap().epoch(), Instant::now()));
+                    let queued = matches!(normalized.as_str(), "window_input" | "window_activate" | "window_v2_action")
+                        .then(|| (shared.window_input.lock().unwrap().epoch(), Instant::now()));
                     let _ = mcp_tx.send(McpWork { call: CallParams {
                         id, op, x, y, end_x, end_y, width, height, max_width,
                         delta, scancode, extended, hold_ms, button, key, text,
-                    }, process_exe, window_input, queued });
+                    }, process_exe, window_input, queued, timing_start: frame_timing.then(Instant::now) });
                 }
             }
             Frame::Bye { reason, .. } => return Ok(format!("主控结束会话：{reason}")),

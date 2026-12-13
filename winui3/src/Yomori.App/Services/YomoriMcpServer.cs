@@ -38,10 +38,15 @@ public sealed partial class YomoriMcpServer : IDisposable
             "截取目标通道整帧或 xywh 局部 PNG（支持通道名/用户名/ID，单通道在线时可省略 channel）。默认返回 1:1 原始像素。",
             """{"type":"object","properties":{"channel":{"type":"string","description":"通道名、用户名或 ID；单通道在线时可省略"},"xywh":{"type":"array","items":{"type":"integer"},"minItems":4,"maxItems":4,"description":"可选原图裁剪区域 [x, y, width, height]"},"max_width":{"type":"integer","minimum":64,"maximum":3840,"description":"可选最大输出宽度（2K/4K 省流量预览用；省略时保持 1:1 原生分辨率）"}},"additionalProperties":false}""",
             readOnly: true, destructive: false, idempotent: true),
-        Tool("yomori_window_screenshot", "截取已核验的前台窗口客户区",
-            "按确切通道 ID 和可执行文件名选择唯一前台窗口，返回原生客户区 PNG 与窗口绑定。需新版 Rust 会话代理；失败不返回桌面截图。",
-            """{"type":"object","properties":{"channel_id":{"type":"string","minLength":1},"process_exe":{"type":"string","minLength":5,"maxLength":255},"lease_id":{"type":"string","description":"直连 PNG 租约持有者更新输入观察时提供"}},"required":["channel_id","process_exe"],"additionalProperties":false}""",
-            readOnly: true, destructive: false, idempotent: true),
+        Tool("yomori_window_screenshot", "窗口客户区 PNG", "v2 指定 access 和 adapter_luid。observe 只读，control 需控制权限及前台。",
+            """{"type":"object","properties":{"channel_id":{"type":"string"},"process_exe":{"type":"string"},"access":{"enum":["observe","control"]},"window_ref":{"type":"string"},"adapter_luid":{"type":"string"},"lease_id":{"type":"string"}},"required":["channel_id","process_exe"],"additionalProperties":false}""",
+            readOnly: false, destructive: false, idempotent: false),
+        Tool("yomori_frame_stream", "本机只读双槽窗口流", "仅供同用户同会话的本机 D3D11 SDK 使用。open 传 window、client_pid；status/close 传 stream。握手信息仅交给读者进程，不要记录。",
+            """{"type":"object","properties":{"action":{"enum":["open","status","close"]},"stream":{"type":"string"},"client_pid":{"type":"integer","minimum":1},"window":{"type":"object","properties":{"channel_id":{"type":"string"},"process_exe":{"type":"string"},"adapter_luid":{"type":"string"},"access":{"enum":["observe"]},"window_ref":{"type":"string"}},"required":["channel_id","process_exe","adapter_luid"],"additionalProperties":false}},"required":["action"],"additionalProperties":false}""",
+            readOnly: false, destructive: false, idempotent: false),
+        Tool("yomori_window_frames_open", "独立窗口流", "指定硬件 LUID。v2 显式选择访问模式，控制帧需前台；借还和关闭用 yomori_frames。",
+            """{"type":"object","properties":{"channel_id":{"type":"string"},"process_exe":{"type":"string"},"adapter_luid":{"type":"string"},"access":{"enum":["observe","control"]},"window_ref":{"type":"string"},"format":{"enum":["d3d11","bgra8"]}},"required":["channel_id","process_exe","adapter_luid"],"additionalProperties":false}""",
+            readOnly: false, destructive: false, idempotent: false),
         Tool("yomori_frames", "本机显存帧订阅", "仅支持本机 direct_gpu，默认只读 D3D11。按 yomori_status.frameAccess 判断是否需要 Bearer。AI 看图请使用 yomori_screenshot 的 xywh。",
             """{"type":"object","properties":{"action":{"enum":["open","acquire","release","close"]},"channel_id":{"type":"string"},"scope":{"enum":["channel","window"]},"process_exe":{"type":"string"},"format":{"enum":["d3d11","bgra8"]},"for_input":{"type":"boolean"},"stream":{"type":"string"},"after_seq":{"type":"integer","minimum":0},"source_seq":{"type":"integer","minimum":1},"timeout_ms":{"type":"integer","minimum":1,"maximum":5000}},"required":["action"],"additionalProperties":false}""",
             readOnly: false, destructive: false, idempotent: false),
@@ -53,6 +58,15 @@ public sealed partial class YomoriMcpServer : IDisposable
             "向已连接通道执行原子桌面输入：click / double_click / move / drag / wheel / key / type。按键支持键名（Esc、Enter、F8、Ctrl+C）；文本输入用 action=\"type\" + text。",
             """{"type":"object","properties":{"channel":{"type":"string","description":"通道名、用户名或 ID；单通道在线时可省略"},"action":{"type":"string","enum":["click","double_click","move","drag","wheel","key","type"],"description":"输入类型"},"x":{"type":"integer","minimum":0,"description":"目标横坐标（鼠标类动作必填）"},"y":{"type":"integer","minimum":0,"description":"目标纵坐标（鼠标类动作必填）"},"end_x":{"type":"integer","minimum":0,"description":"拖拽终点横坐标（drag 必填）"},"end_y":{"type":"integer","minimum":0,"description":"拖拽终点纵坐标（drag 必填）"},"delta":{"type":"integer","minimum":-24,"maximum":24,"description":"滚轮格数（正数向上滚，负数向下滚）"},"key":{"type":"string","description":"键名或组合键，如 Esc、Enter、Space、F8、Up、Ctrl+C"},"text":{"type":"string","maxLength":2000,"description":"action=\"type\" 时输入的中英文文本"},"scancode":{"type":"integer","minimum":1,"maximum":255,"description":"可选硬件扫描码兜底"},"extended":{"type":"boolean","description":"扫描码扩展键标志"},"hold_ms":{"type":"integer","minimum":0,"maximum":6000,"description":"按住或拖拽持续毫秒数"},"button":{"type":"string","enum":["left","right","middle"],"description":"鼠标按键，默认 left"}},"required":["action"],"additionalProperties":false}""",
             readOnly: false, destructive: false, idempotent: false),
+        Tool("yomori_windows_list", "枚举指定进程窗口", "返回短时选择引用，不授予输入。",
+            """{"type":"object","properties":{"channel_id":{"type":"string"},"process_exe":{"type":"string"}},"required":["channel_id","process_exe"],"additionalProperties":false}""",
+            readOnly: true, destructive: false, idempotent: false),
+        Tool("yomori_window_pick", "核验点击位置", "需控制权限，返回客户区预览和一次性凭证，不点击。",
+            """{"type":"object","properties":{"channel_id":{"type":"string"},"process_exe":{"type":"string"},"window_ref":{"type":"string"},"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0}},"required":["channel_id","process_exe","x","y"],"additionalProperties":false}""",
+            readOnly: false, destructive: false, idempotent: false),
+        Tool("yomori_window_activate", "显式激活窗口", "默认仅原生请求。restore 恢复；pointer 真实单击，可能触发业务动作，不可重放。",
+            """{"type":"object","properties":{"channel_id":{"type":"string"},"process_exe":{"type":"string"},"window_ref":{"type":"string"},"method":{"enum":["foreground","restore","pointer"]},"ticket":{"type":"string"},"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0}},"required":["channel_id","process_exe"],"additionalProperties":false}""",
+            readOnly: false, destructive: true, idempotent: false),
         Tool("yomori_window_input", "在绑定窗口中按下和松开键鼠",
             "仅支持明确通道 ID 和窗口截图对应连接。acquire 获取 5 秒独占租约；renew 续约；key_down/up、mouse_down/up 独立执行；close 释放所有持有输入；stop 定向清理，不停止任务队列。",
             """{"type":"object","properties":{"channel_id":{"type":"string","minLength":1},"session_generation":{"type":"string","minLength":1},"action":{"type":"string","enum":["acquire","renew","close","key_down","key_up","mouse_down","mouse_up","move","wheel","stop"]},"window_binding":{"type":"string"},"frame_seq":{"type":"integer","minimum":1},"lease_id":{"type":"string"},"key":{"type":"string","maxLength":64},"scancode":{"type":"integer","minimum":1,"maximum":255},"extended":{"type":"boolean"},"button":{"type":"string","enum":["left","right","middle"]},"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"delta":{"type":"integer","minimum":-24,"maximum":24}},"required":["channel_id","session_generation","action"],"additionalProperties":false}""",
@@ -299,18 +313,29 @@ public sealed partial class YomoriMcpServer : IDisposable
         if (!root.TryGetProperty("params", out var p) || p.ValueKind != JsonValueKind.Object) throw new McpRpcException(-32602, "缺少 params");
         var tool = p.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
         var hasArgs = p.TryGetProperty("arguments", out var a) && a.ValueKind == JsonValueKind.Object;
-        if (tool == "yomori_frames")
+        if (tool is "yomori_frames" or "yomori_window_frames_open" or "yomori_frame_stream")
         {
             if (!hasArgs) return Err("缺少帧操作参数");
             if (_access.TokenRequired && !_access.Authorized(http.Headers["Authorization"]))
                 return Err("本机已配置 MCP 令牌，请发送有效的 Authorization: Bearer 令牌");
+            if (tool == "yomori_frame_stream") return await FramePipeAsync(a).ConfigureAwait(false);
+            if (tool == "yomori_window_frames_open")
+            {
+                if (!WindowFrameOpen.TryParse(a, out var request, "slot")) return Err("WINDOW_ARGUMENTS_INVALID");
+                return await StartFrameAsync(request.Channel, request.Exe, "window", request.Format, request.Access == "control", request.Luid, request).ConfigureAwait(false);
+            }
             return await FramesAsync(a).ConfigureAwait(false);
         }
         var args = hasArgs && tool is not ("yomori_window_screenshot" or "yomori_window_input"
+            or "yomori_window_activate" or "yomori_window_pick" or "yomori_windows_list"
             or "yomori_scripts" or "yomori_script_package" or "yomori_script_task")
             ? a.Deserialize<ToolArgs>(JsonRead) ?? new ToolArgs() : new ToolArgs();
 
-        var isReadOnly = tool is "yomori_scripts" or "yomori_status" or "yomori_screenshot" or "yomori_observe" or "yomori_window_screenshot"
+        var windowV2 = tool == "yomori_window_screenshot" && hasArgs && a.ValueKind == JsonValueKind.Object && a.TryGetProperty("access", out _);
+        if ((windowV2 || tool is "yomori_windows_list" or "yomori_window_pick") &&
+            _access.TokenRequired && !_access.Authorized(http.Headers["Authorization"])) return Err("需要有效 Bearer 令牌");
+        var isReadOnly = tool is "yomori_scripts" or "yomori_status" or "yomori_screenshot" or "yomori_observe" or "yomori_windows_list"
+            || tool == "yomori_window_screenshot" && (!windowV2 || a.GetProperty("access").ToString() == "observe")
             || (tool == "yomori_tasks" && (string.IsNullOrWhiteSpace(args.Action) || string.Equals(args.Action.Trim(), "list", StringComparison.OrdinalIgnoreCase)));
         if (!isReadOnly)
         {
@@ -325,6 +350,9 @@ public sealed partial class YomoriMcpServer : IDisposable
             "yomori_screenshot" or "yomori_observe" => await ScreenshotAsync(args).ConfigureAwait(false),
             "yomori_window_screenshot" => await WindowScreenshotAsync(a).ConfigureAwait(false),
             "yomori_window_input" => await WindowInputAsync(a).ConfigureAwait(false),
+            "yomori_window_activate" => await ActivateWindowAsync(a).ConfigureAwait(false),
+            "yomori_windows_list" => await ActivateWindowAsync(a, "list").ConfigureAwait(false),
+            "yomori_window_pick" => await ActivateWindowAsync(a, "pick").ConfigureAwait(false),
             "yomori_connect" => await ConnectAsync(args).ConfigureAwait(false),
             "yomori_input" => await InputAsync(args).ConfigureAwait(false),
             "yomori_scripts" or "yomori_script_package" or "yomori_script_task" =>
@@ -396,6 +424,17 @@ public sealed partial class YomoriMcpServer : IDisposable
 
     private async Task<object> WindowScreenshotAsync(JsonElement args)
     {
+        if (args.ValueKind == JsonValueKind.Object && args.TryGetProperty("access", out _))
+        {
+            if (!WindowFrameOpen.TryParse(args, out var req, "png")) return Err("WINDOW_ARGUMENTS_INVALID");
+            var (target, agent) = await ResolveExactChannelAsync(req.Channel).ConfigureAwait(false);
+            if (target == null || agent == null) return Err("WINDOW_SESSION_CHANGED");
+            var (r, gen) = await CapturePngAsync(req.Channel, agent, null, req.Exe, null, 0, req.Lease, req).ConfigureAwait(false);
+            var data = new { channelId = req.Channel, sessionGeneration = gen, windowBinding = r.WindowBinding,
+                width = r.Width, height = r.Height, frameSeq = r.FrameSeq, capturedAtMs = r.CapturedAtMs, access = req.Access, forInput = req.Access == "control" };
+            return new { content = new object[] { new { type = "image", data = r.Data, mimeType = "image/png" },
+                new { type = "text", text = JsonSerializer.Serialize(data, JsonWrite) } }, structuredContent = data };
+        }
         if (args.ValueKind != JsonValueKind.Object || args.EnumerateObject().Count() != (args.TryGetProperty("lease_id", out var lease) ? 3 : 2)
             || (lease.ValueKind != JsonValueKind.Undefined && lease.ValueKind != JsonValueKind.String)
             || !args.TryGetProperty("channel_id", out var channel) || channel.ValueKind != JsonValueKind.String
@@ -470,7 +509,13 @@ public sealed partial class YomoriMcpServer : IDisposable
             Key = args.Key ?? "", Scancode = args.Scancode ?? 0, Extended = args.Extended ?? false,
         };
         if (action is not ("stop" or "close" or "key_up" or "mouse_up"))
-            _ = await FrameBridgeAsync(channel.Id, server).ConfigureAwait(false);
+        {
+            if (server.IndependentInput(generation, args.WindowBinding))
+            {
+                if (!await WindowConnectedAsync(channel.Id, server).ConfigureAwait(false)) return Err("WINDOW_SESSION_CHANGED");
+            }
+            else _ = await FrameBridgeAsync(channel.Id, server).ConfigureAwait(false);
+        }
         var reply = await server.WindowInputAsync(generation, call, CancellationToken.None).ConfigureAwait(false);
         if (!reply.Ok) return new { isError = true, content = new[] { new { type = "text", text = reply.Error } },
             structuredContent = new { delivery = reply.DeliveryUncertain ? "uncertain" : "rejected",

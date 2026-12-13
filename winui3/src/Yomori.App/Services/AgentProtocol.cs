@@ -389,6 +389,7 @@ public sealed class McpCallFrame : AgentFrame
     [JsonPropertyName("text")] public string Text { get; set; } = "";
     [JsonPropertyName("processExe")] public string? ProcessExe { get; set; }
     [JsonPropertyName("windowInput")] public WindowInputFrame? WindowInput { get; set; }
+    [JsonPropertyName("frameTiming")] public bool FrameTiming { get; set; }
 }
 
 public sealed class McpReplyFrame : AgentFrame
@@ -403,6 +404,7 @@ public sealed class McpReplyFrame : AgentFrame
     [JsonPropertyName("capturedAtMs")] public long CapturedAtMs { get; set; }
     [JsonPropertyName("data")] public string Data { get; set; } = "";
     [JsonPropertyName("windowBinding")] public string? WindowBinding { get; set; }
+    [JsonPropertyName("frameTimingUs")] public long?[]? FrameTimingUs { get; set; }
     [JsonIgnore] internal bool DeliveryUncertain { get; init; }
     [JsonIgnore] internal bool? CleanupConfirmed { get; init; }
 }
@@ -567,6 +569,7 @@ public static class AgentProtocol
                 fields["text"] = f.Text;
                 if (f.ProcessExe is not null) fields["processExe"] = f.ProcessExe;
                 if (f.WindowInput is not null) fields["windowInput"] = f.WindowInput;
+                if (f.FrameTiming) fields["frameTiming"] = true;
                 break;
             case McpReplyFrame f:
                 fields["ok"] = f.Ok;
@@ -579,6 +582,7 @@ public static class AgentProtocol
                 fields["capturedAtMs"] = f.CapturedAtMs;
                 fields["data"] = f.Data;
                 if (f.WindowBinding is not null) fields["windowBinding"] = f.WindowBinding;
+                if (f.FrameTimingUs is not null) fields["frameTimingUs"] = f.FrameTimingUs;
                 break;
             default:
                 throw new InvalidDataException($"未知协议帧类型：{frame.GetType().Name}");

@@ -11,8 +11,8 @@ using MapFlags = Vortice.Direct3D11.MapFlags;
 
 namespace Yomori.Services;
 
-// One producer/consumer pair per stream. A slow reader can only stall its own
-// slot. No reference to a view, its immediate context or its presentation events.
+// A v1 stream owns its entire slot. A buffered group owns one input and creates
+// separate reader pairs on the same device. Only the group worker uses the context.
 internal sealed class DirectFrameSlot : IDisposable
 {
     private readonly ID3D11Device _device;
@@ -22,6 +22,7 @@ internal sealed class DirectFrameSlot : IDisposable
     private readonly IDXGIKeyedMutex? _reader;
     private readonly SafeFileHandle _inputHandle;
     private readonly SafeFileHandle? _outputHandle;
+    private readonly bool _buffered;
     private readonly IntPtr _pixels;
     private readonly int _width, _height;
     internal DirectFrameLayout Layout { get; }
@@ -33,7 +34,10 @@ internal sealed class DirectFrameSlot : IDisposable
 
     internal DirectFrameSlot(long luid, int width, int height, string user, string format, int[]? crop)
     {
-        Layout = DirectFrameLayout.Create(width, height, format, crop);
+        bool buffered = format == "buffered-d3d11";
+        Layout = DirectFrameLayout.Create(width, height, buffered ? "d3d11" : format, crop);
+        _buffered = buffered;
+        if (buffered) Layout = Layout with { Budget = checked(4L * width * height) };
         (_width, _height) = (Layout.Width, Layout.Height);
         if (width != _width || height != _height)
             _sourceBox = new Vortice.Mathematics.Box(Layout.X, Layout.Y, 0, Layout.X + _width, Layout.Y + _height, 1);
@@ -54,6 +58,7 @@ internal sealed class DirectFrameSlot : IDisposable
             _input = _device.CreateTexture2D(desc);
             _writer = _input.QueryInterface<IDXGIKeyedMutex>();
             _inputHandle = Share(_input, Target, DirectGpuControlBlock.TryResolveUserSid(user), false);
+            if (buffered) { _output = _input; return; }
             using var me = WindowsIdentity.GetCurrent();
             if (format == "d3d11")
             {
@@ -118,18 +123,95 @@ internal sealed class DirectFrameSlot : IDisposable
         finally { DirectGpuControlBlock.FreeSecurityDescriptor(sd); }
     }
 
-    private static unsafe void Transfer(IDXGIKeyedMutex mutex, ulong from, ulong to, Action action)
+    internal FrameTimings? Timings { get; set; }
+
+    private unsafe void Transfer(IDXGIKeyedMutex mutex, ulong from, ulong to, Action action, uint timeout = 250)
     {
         var obj = mutex.NativePointer;
         var table = *(IntPtr**)obj;
         var acquire = (delegate* unmanaged[Stdcall]<IntPtr, ulong, uint, int>)table[8];
         var release = (delegate* unmanaged[Stdcall]<IntPtr, ulong, int>)table[9];
-        if (acquire(obj, from, 250) != 0) throw new InvalidOperationException("显存槽超时或所有者异常退出");
-        try { action(); }
+        // Buffered return checks run concurrently with the producer. The timing
+        // accumulator is per-producer, so don't mutate it from the reader thread.
+        using (new FrameTimings.Span(_buffered ? null : Timings, FrameTimings.Stage.Mutex))
+            if (acquire(obj, from, timeout) != 0) throw new InvalidOperationException("显存槽超时或所有者异常退出");
+        try
+        {
+            action();
+        }
         finally
         {
             if (release(obj, to) != 0) throw new InvalidOperationException("无法归还显存槽");
             GC.KeepAlive(mutex);
+        }
+    }
+
+    private int _publishingThread;
+    internal void WithInput(Action publish)
+    {
+        if (!_buffered) throw new InvalidOperationException();
+        Transfer(_writer, 1, 0, () =>
+        {
+            _publishingThread = Environment.CurrentManagedThreadId;
+            try { publish(); }
+            finally { _publishingThread = 0; }
+        });
+    }
+
+    internal BufferedPair CreatePair() => new(this);
+
+    internal sealed class BufferedPair : IDisposable
+    {
+        private readonly DirectFrameSlot _owner;
+        private readonly ID3D11Texture2D[] _textures = new ID3D11Texture2D[2];
+        private readonly IDXGIKeyedMutex[] _mutexes = new IDXGIKeyedMutex[2];
+        private readonly SafeFileHandle[] _handles = new SafeFileHandle[2];
+        private readonly string[] _names = new string[2];
+        private long _bytes;
+
+        internal BufferedPair(DirectFrameSlot owner)
+        {
+            if (!owner._buffered) throw new InvalidOperationException();
+            _owner = owner;
+            _bytes = checked(2 * owner.Layout.Budget);
+            var total = Interlocked.Add(ref _reserved, _bytes);
+            try
+            {
+                if (total > 256L * 1024 * 1024) throw new InvalidOperationException("显存取帧缓冲区预算已满");
+                using var me = WindowsIdentity.GetCurrent();
+                for (int i = 0; i < 2; i++)
+                {
+                    _names[i] = @"Local\YomoriRead_" + Guid.NewGuid().ToString("N");
+                    _textures[i] = owner._device.CreateTexture2D(owner._input.Description);
+                    _mutexes[i] = _textures[i].QueryInterface<IDXGIKeyedMutex>();
+                    _handles[i] = Share(_textures[i], _names[i], me.User?.Value, true);
+                }
+            }
+            catch { Dispose(); throw; }
+        }
+
+        internal string Resource(int index) => _names[index];
+        internal void Copy(int index, bool reclaim)
+        {
+            if (_owner._publishingThread != Environment.CurrentManagedThreadId) throw new InvalidOperationException();
+            _owner.Transfer(_mutexes[index], reclaim ? 1UL : 0UL, 1, () =>
+            {
+                _owner._context.CopyResource(_textures[index], _owner._input);
+                _owner._context.Flush();
+            }, 5);
+        }
+
+        internal void Returned(int index) => _owner.Transfer(_mutexes[index], 0, 0, static () => { });
+
+        public void Dispose()
+        {
+            var bytes = Interlocked.Exchange(ref _bytes, 0);
+            if (bytes == 0) return;
+            for (int i = 0; i < 2; i++)
+            {
+                _handles[i]?.Dispose(); _mutexes[i]?.Dispose(); _textures[i]?.Dispose();
+            }
+            Interlocked.Add(ref _reserved, -bytes);
         }
     }
 
@@ -141,8 +223,10 @@ internal sealed class DirectFrameSlot : IDisposable
 
     internal unsafe string Deliver(long sourceSeq, int maxWidth)
     {
+        if (_buffered) throw new InvalidOperationException();
         void Copy()
         {
+            using var submit = new FrameTimings.Span(Timings, FrameTimings.Stage.Submit);
             if (_sourceBox is { } box) _context.CopySubresourceRegion(_output, 0, 0, 0, 0, _input, 0, box);
             else _context.CopyResource(_output, _input);
             _context.Flush();
@@ -153,13 +237,16 @@ internal sealed class DirectFrameSlot : IDisposable
             return string.Empty;
         }
         Transfer(_writer, 1, 0, Copy);
-        var mapped = _context.Map(_output, 0, MapMode.Read, MapFlags.None);
+        Vortice.Direct3D11.MappedSubresource mapped;
+        using (new FrameTimings.Span(Timings, FrameTimings.Stage.Map))
+            mapped = _context.Map(_output, 0, MapMode.Read, MapFlags.None);
         try
         {
             int stride = checked((int)mapped.RowPitch), rowBytes = _width * 4;
             if (mapped.DataPointer == IntPtr.Zero || stride < rowBytes) throw new InvalidOperationException("无效的显存行距");
             if (_pixels != IntPtr.Zero)
             {
+                using var rows = new FrameTimings.Span(Timings, FrameTimings.Stage.Rows);
                 var start = (byte*)_pixels;
                 var end = start + 8 + checked(rowBytes * _height);
                 Volatile.Write(ref *(long*)start, 0L);
@@ -188,7 +275,8 @@ internal sealed class DirectFrameSlot : IDisposable
         if (_pixels != IntPtr.Zero) UnmapViewOfFile(_pixels);
         _outputHandle?.Dispose(); _inputHandle?.Dispose();
         _reader?.Dispose(); _writer?.Dispose();
-        _output?.Dispose(); _input?.Dispose(); _context?.Dispose(); _device?.Dispose();
+        if (!_buffered) _output?.Dispose();
+        _input?.Dispose(); _context?.Dispose(); _device?.Dispose();
         Interlocked.Add(ref _reserved, -Layout.Budget);
     }
 

@@ -4,8 +4,28 @@ use std::time::{Duration, Instant};
 
 #[path = "frame_clock.rs"]
 mod clock;
+#[path = "export_slot.rs"]
+mod slot;
 use clock::Candidate;
 pub(crate) use clock::Stamp;
+
+// Only enabled for an explicit diagnostic request. Queue and worker spans
+// enclose these sub-spans; never use these values to validate a frame.
+#[derive(Default)]
+pub(crate) struct CaptureTimes {
+    pub wait: Option<u64>,
+    pub clock: Option<u64>,
+    pub export: Option<u64>,
+    pub identity: Option<u64>,
+}
+
+pub(crate) fn measured<T>(slot: Option<&mut Option<u64>>, work: impl FnOnce() -> T) -> T {
+    let Some(slot) = slot else { return work() };
+    let start = Instant::now();
+    let result = work();
+    *slot = Some(slot.unwrap_or_default().saturating_add(start.elapsed().as_micros() as u64));
+    result
+}
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -43,6 +63,7 @@ pub(crate) fn valid_slot(name: &str) -> bool {
 
 pub(crate) struct Export {
     pub name: String,
+    pub persistent: bool,
     pub width: u32,
     pub height: u32,
     pub after: i64,
@@ -52,7 +73,7 @@ pub(crate) struct Export {
 
 impl Export {
     // Never sleep on the preview producer. Only the RPC worker can finalize this copy.
-    pub(super) fn try_frame(&self, capture: &WgcCapturer, frame: *mut c_void, texture: *mut c_void) -> Result<Option<Candidate>,String> {
+    pub(super) fn try_frame(&self, capture: &mut WgcCapturer, frame: *mut c_void, texture: *mut c_void) -> Result<Option<Candidate>,String> {
         let Some(candidate) = source_time(frame, self.after)? else { return Ok(None) };
         if Instant::now() >= self.deadline || !crate::gpu_direct_capture::is_default_input_desktop()
             || crate::gpu_direct_capture::is_lock_or_logon_foreground() {
@@ -62,15 +83,41 @@ impl Export {
         let mut actual = SizeInt32::default();
         let get: unsafe extern "system" fn(*mut c_void, *mut SizeInt32) -> i32 = unsafe { std::mem::transmute(*com_vtbl(frame).add(8)) };
         if unsafe { get(frame, &mut actual) } < 0 || actual != size { return Err("通道源尺寸变化".into()); }
-        copy_to_slot(capture, texture, size, [0,0,self.width as usize,self.height as usize], &self.name)?;
+        copy_to_slot(capture, texture, size, [0,0,self.width as usize,self.height as usize], &self.name, self.persistent)?;
         Ok(Some(candidate))
     }
 }
 
-fn copy_to_slot(capture: &WgcCapturer, source: *mut c_void, expected: SizeInt32,
-                [x, y, width, height]: [usize; 4], name: &str) -> Result<(), String> {
+struct Writer {
+    mutex: Com,
+    target: Com,
+}
+
+#[derive(Default)]
+pub(super) struct Destination(Option<slot::Slot<Writer>>);
+
+impl WgcCapturer {
+    pub(crate) fn expire_export(&mut self, now: Instant) {
+        slot::Slot::expire(&mut self.destination.0, now);
+    }
+}
+
+fn copy_to_slot(capture: &mut WgcCapturer, source: *mut c_void, expected: SizeInt32,
+                crop: [usize; 4], name: &str, persistent: bool) -> Result<(), String> {
     if !valid_slot(name) { return Err("无效的输出槽".into()); }
-    let target = Com(capture.open_shared_texture(name).map_err(|_| "无法打开主控显存槽")?);
+    // One WGC device per source. Never move COM pointers onto the RPC thread.
+    let mut cached = capture.destination.0.take();
+    slot::Slot::write(&mut cached, name, [crop[2], crop[3]], persistent, || {
+        let target = Com(capture.open_shared_texture(name).map_err(|_| "无法打开主控显存槽")?);
+        let mutex = Com(unsafe { com_qi(target.0, &IID_IDXGIKEYEDMUTEX) }.map_err(|_| "导出槽缺少互斥锁")?);
+        Ok(Writer { mutex, target })
+    }, |writer| copy_checked(capture, source, expected, crop, writer))?;
+    capture.destination.0 = cached;
+    Ok(())
+}
+
+fn copy_checked(capture: &WgcCapturer, source: *mut c_void, expected: SizeInt32,
+                [x, y, width, height]: [usize; 4], Writer { target, mutex }: &Writer) -> Result<(), String> {
     let src = unsafe { texture_desc(source) };
     let dst = unsafe { texture_desc(target.0) };
     if src.width != expected.width as u32 || src.height != expected.height as u32
@@ -81,7 +128,6 @@ fn copy_to_slot(capture: &WgcCapturer, source: *mut c_void, expected: SizeInt32,
         return Err("GPU 源、客户区与导出槽不匹配".into());
     }
     unsafe {
-        let mutex = Com(com_qi(target.0, &IID_IDXGIKEYEDMUTEX).map_err(|_| "导出槽缺少互斥锁")?);
         let acquire: unsafe extern "system" fn(*mut c_void, u64, u32) -> i32 = std::mem::transmute(*com_vtbl(mutex.0).add(8));
         let release: unsafe extern "system" fn(*mut c_void, u64) -> i32 = std::mem::transmute(*com_vtbl(mutex.0).add(9));
         if acquire(mutex.0, 0, 0) != S_OK { return Err("显存槽仍被占用或已失效".into()); }
@@ -117,8 +163,7 @@ impl WindowSource {
         Ok(Self { capture, wake, size, _apartment: apartment })
     }
     pub(crate) fn luid(&self) -> i64 { self.capture.adapter_luid() }
-    pub(crate) fn next(&self, after: i64, crop: [usize;4], name: &str, verify: impl Fn() -> Result<(),String>) -> Result<Stamp,String> {
-        let deadline = Instant::now() + Duration::from_millis(1200);
+    fn wait_candidate(&self, after: i64, deadline: Instant) -> Result<(Frame, Candidate), String> {
         while Instant::now() < deadline {
             let generation = *self.wake.0.lock().map_err(|_| "帧通知失败")?;
             let mut raw = std::ptr::null_mut();
@@ -134,8 +179,20 @@ impl WindowSource {
             }
             let frame = Frame(raw);
             let Some(candidate) = source_time(frame.0, after)? else { continue };
-            let stamp = candidate.finish(deadline)?;
-            verify()?;
+            return Ok((frame, candidate));
+        }
+        Err("未等到新的窗口 GPU 帧".into())
+    }
+
+    pub(crate) fn next(&mut self, after: i64, crop: [usize;4], name: &str, persistent: bool,
+                       mut timing: Option<&mut CaptureTimes>,
+                       verify: impl Fn() -> Result<(),String>) -> Result<Stamp,String> {
+        let deadline = Instant::now() + Duration::from_millis(1200);
+        let (frame, candidate) = measured(timing.as_deref_mut().map(|t| &mut t.wait), ||
+            self.wait_candidate(after, deadline))?;
+        let stamp = measured(timing.as_deref_mut().map(|t| &mut t.clock), || candidate.finish(deadline))?;
+        {
+            measured(timing.as_deref_mut().map(|t| &mut t.identity), &verify)?;
             unsafe {
                 let mut size = SizeInt32::default();
                 let get: unsafe extern "system" fn(*mut c_void,*mut SizeInt32) -> i32 = std::mem::transmute(*com_vtbl(frame.0).add(8));
@@ -150,12 +207,24 @@ impl WindowSource {
                 if get(access.0,&IID_ID3D11TEXTURE2D,&mut tex) < 0 || tex.is_null() { return Err("缺少窗口纹理".into()); }
                 let texture = Com(tex);
                 if Instant::now() >= deadline { return Err("窗口 GPU 帧复制前已超时".into()); }
-                copy_to_slot(&self.capture,texture.0,size,crop,name)?;
+                measured(timing.as_deref_mut().map(|t| &mut t.export), ||
+                    copy_to_slot(&mut self.capture,texture.0,size,crop,name,persistent))?;
             }
-            verify()?;
+            measured(timing.map(|t| &mut t.identity), verify)?;
             if Instant::now() >= deadline { return Err("窗口 GPU 帧交付前已超时".into()); }
-            return Ok(stamp);
         }
-        Err("未等到新的窗口 GPU 帧".into())
+        Ok(stamp)
     }
+}
+
+#[test]
+fn measured_span_preserves_result_and_reports_failure_cost() {
+    let mut span = None;
+    let failure = measured(Some(&mut span), || Err::<(), _>("expired"));
+    assert_eq!(failure, Err("expired"));
+    assert!(span.is_some());
+    span = Some(100_000_000);
+    measured(Some(&mut span), || ());
+    assert!(span.unwrap() >= 100_000_000);
+    assert_eq!(measured(None, || 42), 42);
 }

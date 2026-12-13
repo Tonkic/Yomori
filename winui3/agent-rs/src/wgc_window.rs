@@ -10,6 +10,7 @@ impl Drop for WinRt {
 }
 
 pub(crate) fn capture_window_bgra(
+    legacy_software: bool,
     hwnd: isize, width: i32, height: i32, crop: [usize; 4],
     verify_window: impl Fn() -> Result<(), String>,
 ) -> Result<(Vec<u8>, i64), String> {
@@ -18,7 +19,7 @@ pub(crate) fn capture_window_bgra(
     let _winrt = WinRt;
     let wake = Arc::new((Mutex::new(0), Condvar::new()));
     let expected = SizeInt32 { width, height };
-    let capture = WgcCapturer::new_for_target(Arc::clone(&wake), None, hwnd, Some(expected))?;
+    let capture = WgcCapturer::create_target(Arc::clone(&wake), None, hwnd, Some(expected), legacy_software)?;
     let deadline = Instant::now() + Duration::from_millis(1200);
     loop {
         let generation = *wake.0.lock().map_err(|_| "窗口帧通知不可用")?;

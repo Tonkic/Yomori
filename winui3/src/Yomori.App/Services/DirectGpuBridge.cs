@@ -121,6 +121,7 @@ public sealed class DirectGpuBridge : IDisposable
                 && !Volatile.Read(ref _fatal);
         }
     }
+    internal bool WindowSessionActive => Volatile.Read(ref _disposed) == 0 && !IsFatal && _client.State == RdpClientState.Connected;
     public bool IsFatal => Volatile.Read(ref _fatal);
     public string? FatalError => Volatile.Read(ref _fatalError);
     public string StatusMessage => Volatile.Read(ref _statusMessage);

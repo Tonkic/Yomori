@@ -306,6 +306,8 @@ pub enum Frame {
         process_exe: Option<String>,
         #[serde(rename = "windowInput", default, skip_serializing_if = "Option::is_none")]
         window_input: Option<WindowInput>,
+        #[serde(rename = "frameTiming", default, skip_serializing_if = "std::ops::Not::not")]
+        frame_timing: bool,
     },
     McpReply {
         #[serde(default)]
@@ -330,6 +332,9 @@ pub enum Frame {
         data: String,
         #[serde(rename = "windowBinding", default, skip_serializing_if = "Option::is_none")]
         window_binding: Option<String>,
+        // Optional microseconds: worker queue, worker total, new frame, clock, export.
+        #[serde(rename = "frameTimingUs", default, skip_serializing_if = "Option::is_none")]
+        frame_timing_us: Option<[Option<u64>; 5]>,
     },
 }
 
@@ -408,6 +413,10 @@ mod tests {
         let reply = r#"{"type":"mcp_reply","id":"c1","ok":true,"error":"","width":0,"height":0,"sourceWidth":0,"sourceHeight":0,"frameSeq":0,"capturedAtMs":10,"data":"window_capture_v1"}"#;
         assert_eq!(parse_line(reply).unwrap().to_line().unwrap(), reply);
         let call = r#"{"type":"mcp_call","id":"c2","op":"observe_window","processExe":"game.exe"}"#;
+        let timed = reply.replace("window_capture_v1\"", "window_capture_v1\",\"frameTimingUs\":[1,5,2,0,null]");
+        assert_eq!(parse_line(&timed).unwrap().to_line().unwrap(), timed);
+        let request = r#"{"type":"mcp_call","id":"t","op":"gpu_read","frameTiming":true}"#;
+        assert!(matches!(parse_line(request).unwrap(), Frame::McpCall { frame_timing: true, .. }));
         let frame = parse_line(call).unwrap();
         assert!(matches!(frame, Frame::McpCall { process_exe: Some(ref exe), .. } if exe == "game.exe"));
         let value: Value = serde_json::from_str(&frame.to_line().unwrap()).unwrap();

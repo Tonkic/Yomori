@@ -498,14 +498,15 @@ pub(crate) fn active_adapter() -> Result<i64, String> {
     Ok(luid)
 }
 
-pub(crate) fn export_frame(name: String, width: u32, height: u32) -> Result<crate::wgc_capture::export::Stamp, String> {
-    use crate::wgc_capture::export::{ticks, Export};
+pub(crate) fn export_frame(name: String, width: u32, height: u32, persistent: bool,
+    mut timing: Option<&mut crate::wgc_capture::export::CaptureTimes>) -> Result<crate::wgc_capture::export::Stamp, String> {
+    use crate::wgc_capture::export::{measured, ticks, Export};
     let (done, result) = std::sync::mpsc::sync_channel(1);
     let deadline = Instant::now() + Duration::from_millis(1200);
     {
         let guard = publisher_slot().lock().map_err(|_| "显存发布器不可用")?;
         let p = guard.as_ref().ok_or("显存发布器已关闭")?;
-        p.exports.try_send(Export { name, width, height, after: ticks()?, deadline, done })
+        p.exports.try_send(Export { name, width, height, persistent, after: ticks()?, deadline, done })
             .map_err(|_| "显存取帧忙或已关闭")?;
         if let Ok(mut seq) = p.wake.0.lock() {
             *seq = seq.wrapping_add(1);
@@ -513,9 +514,11 @@ pub(crate) fn export_frame(name: String, width: u32, height: u32) -> Result<crat
         };
     }
     // The private slot is not delivered to a reader until this RPC succeeds.
-    let candidate = result.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+    // The monitor producer exports before sending the candidate; this wait includes its copy.
+    let candidate = measured(timing.as_deref_mut().map(|t| &mut t.wait), ||
+        result.recv_timeout(deadline.saturating_duration_since(Instant::now())))
         .map_err(|_| "等待新桌面显存帧超时或连接已断开")??;
-    candidate.finish(deadline)
+    measured(timing.map(|t| &mut t.clock), || candidate.finish(deadline))
 }
 
 pub fn notify_input_activity() {
@@ -632,6 +635,8 @@ pub fn start_publisher(payload: String, target_fps: u32) -> Result<String, Strin
 
         while !stop_bg.load(Ordering::Relaxed) {
             let loop_start = Instant::now();
+            // This also runs when no viewer is visible, before any pause/continue.
+            if let Some(capturer) = wgc.as_mut() { capturer.expire_export(loop_start); }
 
             // 1. 优先响应主控下发的换绑纹理 / 重建 WGC 命令。
             if let Ok(mut st) = rebind_bg.state.lock() {

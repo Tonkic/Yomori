@@ -21,7 +21,7 @@ using Yomori.Models;
 
 namespace Yomori.Services;
 
-public sealed class AgentSessionServer : IDisposable
+public sealed partial class AgentSessionServer : IDisposable
 {
     private const int HandshakeTimeoutMs = 5000;
 
@@ -416,6 +416,10 @@ public sealed class AgentSessionServer : IDisposable
     internal bool IsCurrentGeneration(string? generation) =>
         generation is not null && _session is { IsFresh: true } session && session.Generation == generation;
 
+    internal bool MatchesWindowSession(uint id) => _session is { IsFresh: true } s && s.WindowsSession == id;
+    internal bool IndependentInput(string generation, string? binding) => binding != null &&
+        _session is { IsFresh: true } s && s.Generation == generation && s.V2Binding == binding;
+
     internal int? CaptureEpoch(string generation) =>
         _session is { IsFresh: true } session && session.Generation == generation
             ? Volatile.Read(ref session.WindowInputStopEpoch) : null;
@@ -428,21 +432,32 @@ public sealed class AgentSessionServer : IDisposable
     // gpu_info is the capability probe and size negotiation. Never retry via an
     // older screenshot opcode, even when the peer does not recognize this one.
     internal async Task<(McpReplyFrame Reply, string Generation, int Epoch)> CaptureGpuAsync(
-        McpCallFrame call, string? expectedGeneration, CancellationToken cancellation, int? expectedEpoch = null)
+        McpCallFrame call, string? expectedGeneration, CancellationToken cancellation, int? expectedEpoch = null,
+        FrameTimings? timings = null)
     {
         if (_session is not { IsFresh: true, SupportsMcpDesktop: true } session ||
             (expectedGeneration is not null && session.Generation != expectedGeneration))
             throw new InvalidOperationException("显存取帧连接不可用或已换代");
         var epoch = Volatile.Read(ref session.WindowInputStopEpoch);
         if (expectedEpoch.HasValue && expectedEpoch != epoch) throw new InvalidOperationException("取帧已停止");
-        if (!await session.WindowCaptureGate.WaitAsync(1500, cancellation).ConfigureAwait(false))
-            throw new InvalidOperationException("此通道正在取帧");
+        using (new FrameTimings.Span(timings, FrameTimings.Stage.CaptureGate))
+        {
+            if (!await session.WindowCaptureGate.WaitAsync(1500, cancellation).ConfigureAwait(false))
+                throw new InvalidOperationException("此通道正在取帧");
+        }
         try
         {
+            call.FrameTiming = timings != null;
+            var confirm = call.Op is "gpu_confirm" or "gpu_v2_confirm";
             bool Valid() => epoch == Volatile.Read(ref session.WindowInputStopEpoch) && IsCurrent(session);
-            var reply = await CallMcpAsync(session, call, TimeSpan.FromSeconds(4), cancellation, Valid).ConfigureAwait(false);
+            McpReplyFrame reply;
+            using (new FrameTimings.Span(timings, confirm ? FrameTimings.Stage.ConfirmRpc : FrameTimings.Stage.CaptureRpc))
+                reply = await CallMcpAsync(session, call, TimeSpan.FromSeconds(4), cancellation, Valid).ConfigureAwait(false);
+            timings?.Agent(reply.FrameTimingUs, confirm);
             if (!Valid()) throw new InvalidOperationException("取帧已取消或代理已换代");
             if (!reply.Ok) throw new InvalidOperationException($"显存取帧失败，请核对代理版本和窗口：{reply.Error}");
+            if (confirm) session.V2Binding = call.Op == "gpu_v2_confirm" ? reply.WindowBinding : null;
+            if (call.Op == "gpu_v2_info") session.V2Available = true;
             return (reply, session.Generation, epoch);
         }
         finally { session.WindowCaptureGate.Release(); }
@@ -456,7 +471,7 @@ public sealed class AgentSessionServer : IDisposable
         if (stop)
         {
             Interlocked.Increment(ref session.WindowInputStopEpoch);
-            if (!session.WindowInputNegotiated)
+            if (!session.WindowInputNegotiated && !session.ActivationInFlight && !session.V2Available)
                 return new McpReplyFrame { Error = "此连接尚未协商窗口输入能力；尚未派发的窗口输入已取消" };
             var reply = await CallMcpAsync(session, call, TimeSpan.FromSeconds(3), cancellation, () => true).ConfigureAwait(false);
             return IsCurrent(session) ? reply : new McpReplyFrame { Error = "代理连接已换代；原租约释放未确认",
@@ -553,6 +568,7 @@ public sealed class AgentSessionServer : IDisposable
             Implementation = hello.Impl;
             Integrity = hello.Integrity;
             Pid = hello.Pid;
+            WindowsSession = hello.SessionId;
             LastCommandId = hello.LastCommandId;
             LastPhase = hello.LastPhase;
             SupportsPause = hello.SupportsPause;
@@ -560,12 +576,16 @@ public sealed class AgentSessionServer : IDisposable
 
         public TcpClient Tcp { get; }
         public string Generation { get; } = Guid.NewGuid().ToString("N");
+        public int WindowsSession { get; }
         public SemaphoreSlim WindowCaptureGate { get; } = new(1, 1);
         public bool SupportsMcpDesktop => string.Equals(Implementation, "rust", StringComparison.OrdinalIgnoreCase)
             && System.Version.TryParse(Version, out var version) && version >= new System.Version(3, 1, 0);
         public bool WindowCaptureNegotiated { get; set; }
         public SemaphoreSlim WindowInputGate { get; } = new(1, 1);
         public volatile bool WindowInputNegotiated;
+        public volatile bool V2Available;
+        public volatile string? V2Binding;
+        public volatile bool ActivationInFlight;
         public int WindowInputStopEpoch;
         private volatile bool _aborted;
         public ConcurrentDictionary<string, TaskCompletionSource<McpReplyFrame>> PendingMcp { get; } = new(StringComparer.Ordinal);

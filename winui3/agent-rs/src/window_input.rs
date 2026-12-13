@@ -15,6 +15,12 @@ enum Held {
 }
 
 impl Held {
+    #[cfg(test)]
+    fn dispatch(self, _up: bool) -> Result<(), String> {
+        panic!("unit tests must inject a fake input sink");
+    }
+
+    #[cfg(not(test))]
     fn dispatch(self, up: bool) -> Result<(), String> {
         match self {
             Self::Key(sc, ex) => desktop::send_key(sc, ex, up),
@@ -71,15 +77,31 @@ struct Lease {
     expires: Instant,
     releasing: bool,
     held: HeldInputs,
+    detached: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct InputState {
     lease: Option<Lease>,
     epoch: u64,
+    last_closed: Option<String>,
 }
 
 impl InputState {
+    pub(crate) fn click_once(&mut self, target: BoundWindow) -> Result<(), String> {
+        self.click_with(target, Held::dispatch)
+    }
+    fn click_with(&mut self, target: BoundWindow, mut send: impl FnMut(Held,bool)->Result<(),String>) -> Result<(),String> {
+        if self.blocks_legacy() { return Err("WINDOW_BUSY".into()); }
+        let mut held = HeldInputs::default();
+        held.press(Held::Button("left"), &mut send)?;
+        if held.clear(send).is_err() {
+            self.lease = Some(Lease { id: secret::base64_encode(&secret::random_bytes(24)), binding:String::new(),
+                target, expires:Instant::now(), releasing:true, held, detached:true });
+            return Err("POINTER_DISPATCHED_RELEASE_PENDING".into());
+        }
+        Ok(())
+    }
     pub(crate) fn epoch(&self) -> u64 { self.epoch }
     pub(crate) fn blocks_legacy(&self) -> bool { self.lease.is_some() }
     pub(crate) fn owns_lease(&self, id: &str) -> bool {
@@ -90,12 +112,20 @@ impl InputState {
         self.stop_with(Held::dispatch)
     }
 
+    // The watchdog can finish a failed release after reconnect. The old
+    // connection must not leave a receipt in the new connection in that case.
+    pub(crate) fn disconnect(&mut self) -> Result<(), String> {
+        self.last_closed = None;
+        if let Some(lease) = &mut self.lease { lease.detached = true; }
+        self.stop()
+    }
+
     fn stop_with(&mut self, send: impl FnMut(Held, bool) -> Result<(), String>) -> Result<(), String> {
         self.epoch = self.epoch.wrapping_add(1);
         if let Some(lease) = &mut self.lease {
             lease.releasing = true;
             lease.held.clear(send)?;
-            self.lease = None;
+            self.last_closed = self.lease.take().filter(|l| !l.detached).map(|l| l.id);
         }
         Ok(())
     }
@@ -119,6 +149,11 @@ impl InputState {
         &mut self, frames: &WindowFrames, input: &WindowInput, call: &CallParams, epoch: u64, observed_epoch: Option<u64>, busy: bool,
     ) -> Result<String, String> {
         self.tick()?;
+        // This is only a receipt. Never dispatch, renew or revive an old frame.
+        if input.action == "close" && self.lease.is_none() && self.last_closed.is_some()
+            && self.last_closed == input.lease_id {
+            return Ok(String::new());
+        }
         if self.epoch != epoch { return Err("输入请求已被停止或租约已失效".to_string()); }
         let action = input.action.as_str();
         if !matches!(action, "acquire" | "renew" | "close" | "key_down" | "key_up" | "mouse_down" | "mouse_up" | "move" | "wheel") {
@@ -151,8 +186,9 @@ impl InputState {
         }
         if action == "acquire" {
             let id = secret::base64_encode(&secret::random_bytes(24));
+            self.last_closed = None;
             self.lease = Some(Lease { id: id.clone(), binding: binding.unwrap().to_owned(), target: target.clone(),
-                expires: Instant::now() + LEASE_TERM, releasing: false, held: HeldInputs::default() });
+                expires: Instant::now() + LEASE_TERM, releasing: false, held: HeldInputs::default(), detached: false });
             return Ok(id);
         }
         let lease = self.lease.as_mut().unwrap();
@@ -214,10 +250,52 @@ mod tests {
         InputState {
             lease: Some(Lease {
                 id: "lease".into(), binding: "binding".into(), target: BoundWindow::fixture(),
-                expires, releasing: false, held: HeldInputs(vec![Held::Key(0x11, false)]),
+                expires, releasing: false, held: HeldInputs(vec![Held::Key(0x11, false)]), detached: false,
             }),
-            epoch: 0,
+            epoch: 0, last_closed: None,
         }
+    }
+
+    fn request(state: &mut InputState, action: &str, id: &str, epoch: u64) -> Result<String, String> {
+        let input = WindowInput { action: action.into(), binding: None, frame_seq: None, lease_id: Some(id.into()) };
+        let call = CallParams { id: "test".into(), op: "window_input".into(), x: 0, y: 0, end_x: 0, end_y: 0,
+            width: 0, height: 0, max_width: 0, delta: 0, scancode: 0, extended: false, hold_ms: 0,
+            button: String::new(), key: String::new(), text: String::new() };
+        state.execute(&WindowFrames::default(), &input, &call, epoch, None, false)
+    }
+
+    #[test]
+    fn expired_lease_acknowledges_only_its_close_without_advancing_epoch() {
+        let now = Instant::now();
+        let mut state = holding(now);
+        state.lease.as_mut().unwrap().held.0.clear();
+        // The request was queued before the watchdog ticked.
+        assert_eq!(request(&mut state, "close", "lease", 0), Ok(String::new()));
+        assert_eq!(request(&mut state, "close", "lease", 1), Ok(String::new()));
+        assert_eq!(state.epoch(), 1);
+        assert!(request(&mut state, "close", "unknown", 1).is_err());
+        assert!(request(&mut state, "renew", "lease", 1).is_err());
+        let mut new_lease = holding(now + LEASE_TERM).lease.unwrap();
+        new_lease.held.0.clear();
+        new_lease.id = "replacement".into();
+        state.lease = Some(new_lease);
+        assert!(request(&mut state, "close", "lease", 1).is_err());
+        assert!(state.owns_lease("replacement"));
+    }
+
+    #[test]
+    fn close_receipt_requires_success_and_does_not_survive_disconnect() {
+        let mut state = holding(Instant::now());
+        assert!(state.stop_with(|_, _| Err("blocked".into())).is_err());
+        assert!(state.last_closed.is_none());
+        state.stop_with(|_, up| { assert!(up); Ok(()) }).unwrap();
+        assert_eq!(request(&mut state, "close", "lease", 2), Ok(String::new()));
+        state.disconnect().unwrap();
+        assert!(request(&mut state, "close", "lease", 3).is_err());
+        let mut pending = holding(Instant::now());
+        pending.lease.as_mut().unwrap().detached = true;
+        pending.stop_with(|_, _| Ok(())).unwrap();
+        assert!(pending.last_closed.is_none());
     }
 
     #[test]
@@ -253,4 +331,13 @@ mod tests {
         assert!(b.blocks_legacy());
         assert_eq!(b.epoch(), 0);
     }
+}
+#[test]
+fn click_failure_retains_cleanup_without_replaying_down() {
+    let mut s=InputState::default(); let mut calls=vec![];
+    assert!(s.click_with(BoundWindow::fixture(),|_,up| {calls.push(up);if up {Err("fail".into())}else{Ok(())}}).is_err());
+    assert!(s.blocks_legacy());
+    assert!(s.click_with(BoundWindow::fixture(),|_,_|panic!()).is_err());
+    s.stop_with(|_,up|{calls.push(up);Ok(())}).unwrap();
+    assert_eq!(calls,[false,true,true]); assert!(!s.blocks_legacy());
 }

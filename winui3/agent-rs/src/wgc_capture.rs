@@ -528,6 +528,7 @@ pub struct WgcCapturer {
     adapter_name: String,
     adapter_luid: i64,
     presentation_slots: Option<PresentationSlots>,
+    destination: export::Destination,
     shared_tex: *mut c_void,
     shared_mutex: *mut c_void,
     shared_w: u32,
@@ -602,8 +603,8 @@ fn open_adapter(luid: i64) -> Result<*mut c_void, String> {
         d4: [0xbf, 0x0c, 0x21, 0xca, 0x39, 0xe5, 0x16, 0x8a],
     };
     const ADAPTER: Guid = Guid {
-        d1: 0x2411e7e1, d2: 0x12ac, d3: 0x4ccf,
-        d4: [0xbd, 0x14, 0x97, 0x98, 0xe8, 0x53, 0x4d, 0xc0],
+        d1: 0x29038f61, d2: 0x3839, d3: 0x4626, // IDXGIAdapter1
+        d4: [0x91, 0xfd, 0x08, 0x68, 0x79, 0x01, 0x1a, 0x05],
     };
     let mut factory = std::ptr::null_mut();
     let mut adapter = std::ptr::null_mut();
@@ -621,7 +622,27 @@ fn open_adapter(luid: i64) -> Result<*mut c_void, String> {
             return Err(format!("EnumAdapterByLuid({luid:016X}): 0x{:08X}", hr as u32));
         }
     }
+    #[repr(C)]
+    struct Desc1 { base: DxgiAdapterDesc, flags: u32 }
+    unsafe {
+        let mut desc: Desc1 = std::mem::zeroed();
+        let get_desc: unsafe extern "system" fn(*mut c_void, *mut Desc1) -> i32 =
+            std::mem::transmute(*com_vtbl(adapter).add(10)); // IDXGIAdapter1::GetDesc1
+        let hr = get_desc(adapter, &mut desc);
+        let id = desc.base.adapter_luid;
+        if hr < 0 || desc.flags & 2 != 0 || luid == 0 ||
+            ((id.high_part as i64) << 32 | id.low_part as i64) != luid {
+            com_release(adapter);
+            return Err("无法核验指定硬件显卡".into());
+        }
+    }
     Ok(adapter)
+}
+
+pub(crate) fn verify_hardware_adapter(luid: i64) -> Result<(), String> {
+    let adapter = open_adapter(luid)?;
+    unsafe { com_release(adapter) };
+    Ok(())
 }
 
 impl WgcCapturer {
@@ -645,6 +666,11 @@ impl WgcCapturer {
         wake: Arc<(Mutex<u64>, Condvar)>, preferred_luid: Option<i64>, target: isize,
         window_size: Option<SizeInt32>,
     ) -> Result<Self, String> {
+        Self::create_target(wake, preferred_luid, target, window_size, false)
+    }
+
+    fn create_target(wake: Arc<(Mutex<u64>, Condvar)>, preferred_luid: Option<i64>, target: isize,
+        window_size: Option<SizeInt32>, legacy_software: bool) -> Result<Self, String> {
 
         // Only legacy, unpinned window capture may use software rendering.
         let mut device: *mut c_void = std::ptr::null_mut();
@@ -669,7 +695,7 @@ impl WgcCapturer {
             )
         };
         unsafe { com_release(adapter) };
-        if window_size.is_some() && preferred_luid.is_none() && (hr_d3d < 0 || device.is_null() || context.is_null()) {
+        if legacy_software && window_size.is_some() && preferred_luid.is_none() && (hr_d3d < 0 || device.is_null() || context.is_null()) {
             hr_d3d = unsafe {
                 D3D11CreateDevice(
                     std::ptr::null_mut(),
@@ -921,6 +947,7 @@ impl WgcCapturer {
             adapter_name,
             adapter_luid,
             presentation_slots: None,
+            destination: export::Destination::default(),
             shared_tex: std::ptr::null_mut(),
             shared_mutex: std::ptr::null_mut(),
             shared_w: 0,
@@ -952,6 +979,7 @@ impl WgcCapturer {
     }
 
     pub fn detach_shared_texture(&mut self) {
+        self.destination = export::Destination::default();
         self.presentation_slots = None;
         unsafe {
             com_release(self.shared_mutex);
@@ -1238,7 +1266,9 @@ impl WgcCapturer {
                 let result = request.try_frame(self, latest_frame, tex);
                 if !matches!(result, Ok(None)) {
                     if let Some(request) = export.take() {
-                        let _ = request.done.try_send(result.and_then(|stamp| stamp.ok_or_else(|| "无新帧".into())));
+                        let failed = result.is_err();
+                        let sent = request.done.try_send(result.and_then(|stamp| stamp.ok_or_else(|| "无新帧".into())));
+                        if failed || sent.is_err() { self.destination = export::Destination::default(); }
                     }
                 }
             }
@@ -1372,5 +1402,26 @@ mod tests {
 
             com_release(ptr);
         }
+    }
+}
+
+#[test]
+#[ignore = "requires a local hardware D3D11 adapter, no capture or input"]
+fn hardware_adapter_roundtrip() {
+    unsafe {
+        let mut device = std::ptr::null_mut();
+        let mut context = std::ptr::null_mut();
+        let mut level = 0;
+        assert!(D3D11CreateDevice(std::ptr::null_mut(), D3D_DRIVER_TYPE_HARDWARE, 0,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT, std::ptr::null(), 0, D3D11_SDK_VERSION,
+            &mut device, &mut level, &mut context) >= 0);
+        let dxgi = com_qi(device, &IID_IDXGIDEVICE).unwrap();
+        let (_, luid) = query_adapter_info(dxgi);
+        com_release(dxgi);
+        com_release(context);
+        com_release(device);
+        assert_ne!(luid, 0);
+        verify_hardware_adapter(luid).unwrap();
+        assert!(verify_hardware_adapter(0).is_err());
     }
 }
