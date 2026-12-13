@@ -365,7 +365,7 @@ fn once(config: &SessionConfig, shared: &Arc<Shared>) -> Result<String, String> 
                         if is_input && owner.window_input.lock().unwrap().blocks_legacy() {
                             desktop::fail_reply(&call.id, "该会话的窗口输入被租约占用或尚未确认释放")
                         } else {
-                            desktop::execute(call, &abort_mcp)
+                            desktop::execute(call, &abort_mcp, &owner.log)
                         }
                     }
                 };

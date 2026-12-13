@@ -75,8 +75,7 @@ impl Export {
     // Never sleep on the preview producer. Only the RPC worker can finalize this copy.
     pub(super) fn try_frame(&self, capture: &mut WgcCapturer, frame: *mut c_void, texture: *mut c_void) -> Result<Option<Candidate>,String> {
         let Some(candidate) = source_time(frame, self.after)? else { return Ok(None) };
-        if Instant::now() >= self.deadline || !crate::gpu_direct_capture::is_default_input_desktop()
-            || crate::gpu_direct_capture::is_lock_or_logon_foreground() {
+        if Instant::now() >= self.deadline || !crate::gpu_direct_capture::interactive_desktop() {
             return Err("桌面已切换或取帧过期".into());
         }
         let size = SizeInt32 { width: self.width as i32, height: self.height as i32 };

@@ -17,8 +17,7 @@ unsafe extern "system" {
 }
 
 pub(super) fn interactive(target: &Window) -> bool {
-    if target.session == 0 || !gpu_direct_capture::is_default_input_desktop()
-        || gpu_direct_capture::is_lock_or_logon_foreground() { return false; }
+    if target.session == 0 || !gpu_direct_capture::interactive_desktop() { return false; }
     unsafe {
         let mut state = std::ptr::null_mut();
         let mut bytes = 0;
