@@ -2479,7 +2479,7 @@ public sealed partial class MainViewModel : ObservableObject
     /// </summary>
     public void Start()
     {
-        if (IsRunning)
+        if (IsRunning || ScriptTransferGate.BlocksStart)
         {
             return;
         }
@@ -2528,6 +2528,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     public async Task StartScopeAsync(string id)
     {
+        if (ScriptTransferGate.BlocksStart) return;
         if (ActiveRunForScope(id) is not null || (IsRunning && _runAbortRequested)) return;
         if (id.Length != 0 && !RdpSettings.Enabled) return;
 
@@ -2666,13 +2667,19 @@ public sealed partial class MainViewModel : ObservableObject
         FinishRunPart();
     }
 
+    private int _pendingScriptStarts;
     private async Task StartWithChannelAgentsAsync(ExecutionPlan plan)
     {
-        if (!await EnsureChannelAgentsAsync(plan.ToLaunch.Select(entry => entry.Channel))) return;
-        await RunOnUiThreadAsync(() =>
+        _pendingScriptStarts++;
+        try
         {
-            if (!IsRunning) StartCore(plan);
-        });
+            if (!await EnsureChannelAgentsAsync(plan.ToLaunch.Select(entry => entry.Channel))) return;
+            await RunOnUiThreadAsync(() =>
+            {
+                if (!IsRunning && !ScriptTransferGate.BlocksStart) StartCore(plan);
+            });
+        }
+        finally { _pendingScriptStarts--; }
     }
 
     private AgentStartGate.Target GetAgentTarget(RdpChannel channel)

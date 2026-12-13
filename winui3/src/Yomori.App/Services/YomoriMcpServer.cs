@@ -57,6 +57,18 @@ public sealed partial class YomoriMcpServer : IDisposable
             "仅支持明确通道 ID 和窗口截图对应连接。acquire 获取 5 秒独占租约；renew 续约；key_down/up、mouse_down/up 独立执行；close 释放所有持有输入；stop 定向清理，不停止任务队列。",
             """{"type":"object","properties":{"channel_id":{"type":"string","minLength":1},"session_generation":{"type":"string","minLength":1},"action":{"type":"string","enum":["acquire","renew","close","key_down","key_up","mouse_down","mouse_up","move","wheel","stop"]},"window_binding":{"type":"string"},"frame_seq":{"type":"integer","minimum":1},"lease_id":{"type":"string"},"key":{"type":"string","maxLength":64},"scancode":{"type":"integer","minimum":1,"maximum":255},"extended":{"type":"boolean"},"button":{"type":"string","enum":["left","right","middle"]},"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"delta":{"type":"integer","minimum":-24,"maximum":24}},"required":["channel_id","session_generation","action"],"additionalProperties":false}""",
             readOnly: false, destructive: false, idempotent: false),
+        Tool("yomori_scripts", "查询脚本目录、入口和进度",
+            "catalog 查项目，installed 查已识别入口和脚本任务，inspect 需 operationId。不会下载或运行。",
+            """{"type":"object","properties":{"action":{"type":"string","enum":["catalog","installed","inspect"]},"projectId":{"type":"string","minLength":1,"maxLength":256},"channelId":{"type":"string","minLength":1,"maxLength":256},"operationId":{"type":"string","minLength":1,"maxLength":256}},"required":["action"],"additionalProperties":false}""",
+            readOnly: true, destructive: false, idempotent: true),
+        Tool("yomori_script_package", "下载或更新目录脚本",
+            "download 需 projectId，update 另需受管 entryId。先预览，用户确认后原样重发并附 confirmation；cancel 仅传 operationId。安装器不自动执行。",
+            """{"type":"object","properties":{"action":{"type":"string","enum":["download","update","cancel"]},"projectId":{"type":"string","minLength":1,"maxLength":256},"entryId":{"type":"string","minLength":1,"maxLength":256},"confirmation":{"type":"string","minLength":1,"maxLength":256},"operationId":{"type":"string","minLength":1,"maxLength":256}},"required":["action"],"additionalProperties":false}""",
+            readOnly: false, destructive: true, idempotent: false, openWorld: true),
+        Tool("yomori_script_task", "配置禁用的脚本任务",
+            "create/update 需 projectId、channelId、entryId，有预设时需 presetId；update 另需 taskRef。预览后经用户确认再附 confirmation 重发。不启用、不启动。",
+            """{"type":"object","properties":{"action":{"type":"string","enum":["create","update"]},"projectId":{"type":"string","minLength":1,"maxLength":256},"channelId":{"type":"string","minLength":1,"maxLength":256},"entryId":{"type":"string","minLength":1,"maxLength":256},"presetId":{"type":"string","minLength":1,"maxLength":256},"taskRef":{"type":"string","minLength":1,"maxLength":256},"confirmation":{"type":"string","minLength":1,"maxLength":256}},"required":["action"],"additionalProperties":false}""",
+            readOnly: false, destructive: true, idempotent: false),
         Tool("yomori_tasks", "查询或控制日常任务队列",
             "查看任务清单（list），启动（start）或停止（stop）日常队列，或按名称/序号启用与禁用单个任务（enable/disable）。",
             """{"type":"object","properties":{"action":{"type":"string","enum":["list","start","stop","enable","disable"],"description":"默认 list 查看任务；start 启动队列；stop 停止队列；enable/disable 开关单个任务"},"channel":{"type":"string","description":"list 时可选按通道筛选"},"task":{"type":"string","description":"enable/disable 时的任务名称或 1 基序号"}},"additionalProperties":false}""",
@@ -73,6 +85,8 @@ public sealed partial class YomoriMcpServer : IDisposable
     private readonly LocalMcpAccess _access;
     private readonly bool _envDisabled, _envEnabled;
     private readonly int? _envPort;
+    private static readonly string PackageRoot = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Yomori", "ScriptPackages");
     private readonly string _sessionId = Guid.NewGuid().ToString("N");
     private readonly object _lifecycleGate = new();
     private readonly SemaphoreSlim _inputGate = new(1, 1);
@@ -292,10 +306,11 @@ public sealed partial class YomoriMcpServer : IDisposable
                 return Err("本机已配置 MCP 令牌，请发送有效的 Authorization: Bearer 令牌");
             return await FramesAsync(a).ConfigureAwait(false);
         }
-        var args = hasArgs && tool is not ("yomori_window_screenshot" or "yomori_window_input")
+        var args = hasArgs && tool is not ("yomori_window_screenshot" or "yomori_window_input"
+            or "yomori_scripts" or "yomori_script_package" or "yomori_script_task")
             ? a.Deserialize<ToolArgs>(JsonRead) ?? new ToolArgs() : new ToolArgs();
 
-        var isReadOnly = tool is "yomori_status" or "yomori_screenshot" or "yomori_observe" or "yomori_window_screenshot"
+        var isReadOnly = tool is "yomori_scripts" or "yomori_status" or "yomori_screenshot" or "yomori_observe" or "yomori_window_screenshot"
             || (tool == "yomori_tasks" && (string.IsNullOrWhiteSpace(args.Action) || string.Equals(args.Action.Trim(), "list", StringComparison.OrdinalIgnoreCase)));
         if (!isReadOnly)
         {
@@ -312,6 +327,8 @@ public sealed partial class YomoriMcpServer : IDisposable
             "yomori_window_input" => await WindowInputAsync(a).ConfigureAwait(false),
             "yomori_connect" => await ConnectAsync(args).ConfigureAwait(false),
             "yomori_input" => await InputAsync(args).ConfigureAwait(false),
+            "yomori_scripts" or "yomori_script_package" or "yomori_script_task" =>
+                await ScriptsAsync(tool, a).ConfigureAwait(false),
             "yomori_tasks" => await TasksAsync(args).ConfigureAwait(false),
             "yomori_stop" => await StopAsync(args).ConfigureAwait(false),
             _ => throw new McpRpcException(-32602, $"未知工具：{tool}"),
@@ -562,6 +579,7 @@ public sealed partial class YomoriMcpServer : IDisposable
         var act = (args.Action ?? "list").Trim().ToLowerInvariant();
         if (act == "start")
         {
+            if (ScriptTransferGate.BlocksStart) return Err("脚本正在下载或更新，请稍后再启动");
             if (_vm.IsRunning) return Ok(new { started = false, isRunning = true, message = "任务队列已在运行中" });
             _vm.Start();
             return Ok(new { started = true, isRunning = _vm.IsRunning, statusText = _vm.PanelStatusText });
@@ -683,8 +701,8 @@ public sealed partial class YomoriMcpServer : IDisposable
     }
 
     private static bool EnvFlag(string name) => string.Equals((Environment.GetEnvironmentVariable(name) ?? "").Trim(), "1", StringComparison.Ordinal);
-    private static object Tool(string name, string title, string description, string schema, bool readOnly, bool destructive, bool idempotent) =>
-        new { name, description, inputSchema = JsonDocument.Parse(schema).RootElement.Clone(), annotations = new { title, readOnlyHint = readOnly, destructiveHint = destructive, idempotentHint = idempotent, openWorldHint = false } };
+    private static object Tool(string name, string title, string description, string schema, bool readOnly, bool destructive, bool idempotent, bool openWorld = false) =>
+        new { name, description, inputSchema = JsonDocument.Parse(schema).RootElement.Clone(), annotations = new { title, readOnlyHint = readOnly, destructiveHint = destructive, idempotentHint = idempotent, openWorldHint = openWorld } };
     private static object RpcErr(JsonElement? id, int code, string message) => new { jsonrpc = "2.0", id, error = new { code, message } };
     private static object Ok(object data) => new { content = new[] { new { type = "text", text = JsonSerializer.Serialize(data, JsonWrite) } }, structuredContent = data };
     private static object Err(string message) => new { isError = true, content = new[] { new { type = "text", text = message } } };
