@@ -301,6 +301,7 @@ public sealed partial class SettingsPage : Page
         Unloaded += (_, __) =>
         {
             _unloaded = true;
+            VM.McpPreferencesChanged -= SyncMcpPreferences;
             // 页面卸载后不能再往控件上写：动画回调里会碰 Opacity / RenderTransform。
             CancelSectionAnimation();
             _themeHintCts?.Cancel();
@@ -316,6 +317,9 @@ public sealed partial class SettingsPage : Page
         Loaded += async (_, _) =>
         {
             _unloaded = false;
+            VM.McpPreferencesChanged -= SyncMcpPreferences;
+            VM.McpPreferencesChanged += SyncMcpPreferences;
+            SyncMcpPreferences();
             ScriptAdaptationUpdates.Changed -= OnScriptAdaptationChanged;
             ScriptAdaptationUpdates.Changed += OnScriptAdaptationChanged;
             SetUpdateNotification(_latestUpdateNotification);
@@ -685,7 +689,7 @@ public sealed partial class SettingsPage : Page
         }
     }
 
-    private static void ApplyTheme(string theme)
+    internal static void ApplyTheme(string theme)
     {
         if (App.MainWindow?.Content is not FrameworkElement root)
         {
@@ -3466,6 +3470,8 @@ public sealed partial class SettingsPage : Page
     {
         var mcpLocked = App.McpServer?.IsEnvOverridden == true;
         McpAllowControlBox.IsChecked = VM.Config.McpAllowControl;
+        McpPreferencesBox.IsChecked = VM.Config.McpAllowPreferences;
+        McpTaskPlanBox.IsChecked = VM.Config.McpAllowTaskPlan;
         McpPortBox.Value = VM.Config.McpPort;
         McpEnabledSwitch.IsOn = App.McpServer?.IsEnabled ?? VM.Config.McpEnabled;
         McpPortBox.IsEnabled = !mcpLocked;
@@ -3479,6 +3485,41 @@ public sealed partial class SettingsPage : Page
         if (VM.Config.McpAllowControl == allow) return;
         VM.Config.McpAllowControl = allow;
         VM.FlushAutoSave();
+    }
+
+    private void SyncMcpPreferences()
+    {
+        if (_unloaded) return;
+        var previous = _syncing;
+        _syncing = true;
+        try
+        {
+            ThemeBox.SelectedIndex = IndexOfItem(AppConfig.ThemeItems, VM.Config.Theme);
+            BackdropBox.SelectedIndex = IndexOfItem(WindowBackdrops.Items, VM.Config.Backdrop);
+            BackdropOpacitySlider.Value = VM.Config.BackdropOpacity;
+            CloseActionBox.SelectedIndex = IndexOfCloseAction(VM.Config.Window.CloseAction);
+            var updateChannel = IndexOfUpdateChannel(VM.Config.UpdateChannel);
+            if (UpdateChannelBox.SelectedIndex != updateChannel) HideUpdateResult();
+            UpdateChannelBox.SelectedIndex = updateChannel;
+            UpdateCheckModeBox.SelectedIndex = IndexOfItem(UpdateCheckModes.Items, VM.Config.UpdateCheckMode);
+            UpdateBackdropUi();
+        }
+        finally { _syncing = previous; }
+    }
+
+    private void OnMcpManagementChanged(object sender, RoutedEventArgs e)
+    {
+        if (_syncing || _unloaded || sender is not CheckBox box) return;
+        var preferences = ReferenceEquals(box, McpPreferencesBox);
+        var previous = preferences ? VM.Config.McpAllowPreferences : VM.Config.McpAllowTaskPlan;
+        var enabled = box.IsChecked == true;
+        if (previous == enabled) return;
+        if (preferences) VM.Config.McpAllowPreferences = enabled;
+        else VM.Config.McpAllowTaskPlan = enabled;
+        if (VM.SaveConfig()) return;
+        if (preferences) VM.Config.McpAllowPreferences = previous;
+        else VM.Config.McpAllowTaskPlan = previous;
+        SyncMcpControls();
     }
 
     private void OnMcpEnabledToggled(object sender, RoutedEventArgs e)
@@ -3500,9 +3541,14 @@ public sealed partial class SettingsPage : Page
         App.McpServer?.ApplyConfig(VM.Config.McpEnabled, VM.Config.McpPort);
     }
 
-    private void OnCopyMcpEndpoint(object sender, RoutedEventArgs e)
+    private void OnCopyMcpEndpoint(object sender, RoutedEventArgs e) => CopyMcpEndpoint(daily: false);
+
+    private void OnCopyMcpDailyEndpoint(object sender, RoutedEventArgs e) => CopyMcpEndpoint(daily: true);
+
+    private void CopyMcpEndpoint(bool daily)
     {
         var url = App.McpServer?.Endpoint ?? $"http://127.0.0.1:{VM.Config.McpPort}/mcp/";
+        if (daily) url += "daily/";
         var pkg = new DataPackage();
         pkg.SetText(url);
         Clipboard.SetContent(pkg);

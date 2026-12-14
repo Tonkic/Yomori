@@ -185,6 +185,15 @@ public sealed class AppConfig : ObservableObject
         set => SetProperty(ref _mcpAllowControl, value);
     }
 
+    [JsonPropertyName("mcp_allow_preferences")]
+    public bool McpAllowPreferences { get => _mcpAllowPreferences; set => SetProperty(ref _mcpAllowPreferences, value); }
+
+    [JsonPropertyName("mcp_allow_task_plan")]
+    public bool McpAllowTaskPlan { get => _mcpAllowTaskPlan; set => SetProperty(ref _mcpAllowTaskPlan, value); }
+
+    private bool _mcpAllowPreferences;
+    private bool _mcpAllowTaskPlan;
+
     [JsonPropertyName("mcp_port")]
     public int McpPort
     {

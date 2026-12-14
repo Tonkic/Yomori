@@ -985,6 +985,21 @@
                                                   Toggled="OnMcpEnabledToggled" />
                                 </StackPanel>
                             </Grid>
+                            <Grid Style="{StaticResource YomoriSettingRowStyle}">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <StackPanel Spacing="4" VerticalAlignment="Center">
+                                    <TextBlock Text="MCP 日常管理权限" Style="{StaticResource YomoriBodyStyle}" />
+                                    <TextBlock Text="使用 /mcp/daily/ 精简工具列表。写入还需要允许控制，并为本机服务配置 Bearer 令牌。"
+                                               FontSize="12" Foreground="{ThemeResource YomoriTextSecondaryBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                                    <Button Content="复制日常地址" Click="OnCopyMcpDailyEndpoint" />
+                                    <CheckBox x:Name="McpPreferencesBox" Content="修改偏好" MinWidth="0"
+                                              Checked="OnMcpManagementChanged" Unchecked="OnMcpManagementChanged" />
+                                    <CheckBox x:Name="McpTaskPlanBox" Content="编辑编排" MinWidth="0"
+                                              Checked="OnMcpManagementChanged" Unchecked="OnMcpManagementChanged" />
+                                </StackPanel>
+                            </Grid>
                             <Border x:Name="McpSettingDivider" Style="{StaticResource YomoriRowDividerStyle}" />
 
                             <Grid Style="{StaticResource YomoriSettingRowStyle}">
