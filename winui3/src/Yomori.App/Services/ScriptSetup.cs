@@ -23,7 +23,7 @@ internal sealed record ScriptRequest(string Action, string? ProjectId, string? C
         var action = Need("action");
         var request = (tool, action) switch
         {
-            ("yomori_scripts", "catalog") => new ScriptRequest(action, Read("projectId"), null, null, null, null, null, null),
+            ("yomori_scripts", "catalog" or "discover") => new ScriptRequest(action, Read("projectId"), null, null, null, null, null, null),
             ("yomori_scripts", "installed") => new ScriptRequest(action, Read("projectId"), Read("channelId"), null, null, null, null, null),
             ("yomori_scripts", "inspect") or ("yomori_script_package", "cancel") =>
                 new ScriptRequest(action, null, null, null, null, null, null, Need("operationId")),
@@ -132,7 +132,15 @@ internal static class ScriptSetup
         {
             if (EntryType(path) != "executable" || !LocalPath(path) || !ScriptPackageService.IsWindowsExecutable(path)) continue;
             if (project.Id == OneDragonInstallation.ProjectId && Path.GetFileName(path).Equals(
-                    OneDragonInstallation.SourceLauncher, StringComparison.OrdinalIgnoreCase)) continue;
+                    OneDragonInstallation.SourceLauncher, StringComparison.OrdinalIgnoreCase))
+            {
+                // Only a registered external installation can supply this launcher. A managed
+                // archive's source launcher is still not a supported installed runtime.
+                if (ScriptLocalDiscovery.Recheck(library, path, "registered", root) is { } local
+                    && local.Project.Id == project.Id && !local.Entry.Managed)
+                    yield return local.Entry;
+                continue;
+            }
             var profile = LaunchPresetStore.BuildProfile(path, library);
             var resolved = LaunchPresetResolver.ForProject(library, project, path);
             var choices = LaunchPresetResolver.BuildChoices(resolved, profile, out _).Where(c => c.Verified).ToList();

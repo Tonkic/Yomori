@@ -28,7 +28,7 @@ public sealed partial class YomoriMcpServer : IDisposable
     private static readonly JsonSerializerOptions JsonRead = new() { PropertyNameCaseInsensitive = true };
     private static readonly JsonSerializerOptions JsonWrite = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
-    private static readonly object[] ToolDefinitions =
+    private static readonly McpTool[] ToolDefinitions =
     {
         Tool("yomori_status", "查询全局与通道状态",
             "查看日常任务队列进度、各远程通道连接/会话代理状态以及最新运行日志。",
@@ -72,8 +72,8 @@ public sealed partial class YomoriMcpServer : IDisposable
             """{"type":"object","properties":{"channel_id":{"type":"string","minLength":1},"session_generation":{"type":"string","minLength":1},"action":{"type":"string","enum":["acquire","renew","close","key_down","key_up","mouse_down","mouse_up","move","wheel","stop"]},"window_binding":{"type":"string"},"frame_seq":{"type":"integer","minimum":1},"lease_id":{"type":"string"},"key":{"type":"string","maxLength":64},"scancode":{"type":"integer","minimum":1,"maximum":255},"extended":{"type":"boolean"},"button":{"type":"string","enum":["left","right","middle"]},"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"delta":{"type":"integer","minimum":-24,"maximum":24}},"required":["channel_id","session_generation","action"],"additionalProperties":false}""",
             readOnly: false, destructive: false, idempotent: false),
         Tool("yomori_scripts", "查询脚本目录、入口和进度",
-            "catalog 查项目，installed 查已识别入口和脚本任务，inspect 需 operationId。不会下载或运行。",
-            """{"type":"object","properties":{"action":{"type":"string","enum":["catalog","installed","inspect"]},"projectId":{"type":"string","minLength":1,"maxLength":256},"channelId":{"type":"string","minLength":1,"maxLength":256},"operationId":{"type":"string","minLength":1,"maxLength":256}},"required":["action"],"additionalProperties":false}""",
+            "catalog 查目录；installed 查登记入口；discover 扫描本机安装；inspect 查操作。不会启动程序。",
+            """{"type":"object","properties":{"action":{"type":"string","enum":["catalog","installed","discover","inspect"]},"projectId":{"type":"string","minLength":1,"maxLength":256},"channelId":{"type":"string","minLength":1,"maxLength":256},"operationId":{"type":"string","minLength":1,"maxLength":256}},"required":["action"],"additionalProperties":false}""",
             readOnly: true, destructive: false, idempotent: true),
         Tool("yomori_script_package", "下载或更新目录脚本",
             "download 需 projectId，update 另需受管 entryId。先预览，用户确认后原样重发并附 confirmation；cancel 仅传 operationId。安装器不自动执行。",
@@ -86,6 +86,12 @@ public sealed partial class YomoriMcpServer : IDisposable
         Tool("yomori_tasks", "查询或控制日常任务队列",
             "查看任务清单（list），启动（start）或停止（stop）日常队列，或按名称/序号启用与禁用单个任务（enable/disable）。",
             """{"type":"object","properties":{"action":{"type":"string","enum":["list","start","stop","enable","disable"],"description":"默认 list 查看任务；start 启动队列；stop 停止队列；enable/disable 开关单个任务"},"channel":{"type":"string","description":"list 时可选按通道筛选"},"task":{"type":"string","description":"enable/disable 时的任务名称或 1 基序号"}},"additionalProperties":false}""",
+            readOnly: false, destructive: false, idempotent: false),
+        Tool("yomori_settings", "应用偏好", "list 查可写项；get 查当前值；set 按 revision 保存 changes。",
+            """{"type":"object","properties":{"action":{"enum":["list","get","set"]},"key":{"type":"string"},"revision":{"type":"string"},"changes":{"type":"object"}},"required":["action"],"additionalProperties":false}""",
+            readOnly: false, destructive: false, idempotent: false),
+        Tool("yomori_task_plan", "通道编排", "按通道 ID list；持 revision 修改：move、enable、disable、subtask_enable、subtask_disable、undo。",
+            """{"type":"object","properties":{"action":{"enum":["list","move","enable","disable","subtask_enable","subtask_disable","undo"]},"channelId":{"type":"string"},"revision":{"type":"string"},"taskRef":{"type":"string"},"anchorRef":{"type":"string"},"position":{"enum":["before","after"]},"subtaskRef":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":50},"includeSubtasks":{"type":"boolean"}},"required":["action","channelId"],"additionalProperties":false}""",
             readOnly: false, destructive: false, idempotent: false),
         Tool("yomori_stop", "紧急停止输入与队列",
             "立即中断目标通道正在执行的按住/拖拽动作并释放全部鼠标与修饰键，可选同时停止日常任务队列。",
@@ -209,6 +215,7 @@ public sealed partial class YomoriMcpServer : IDisposable
         try
         {
             var request = ctx.Request;
+            var compact = request.Url?.AbsolutePath is "/mcp/daily/" or "/mcp/daily";
             if (!LocalMcpAccess.Accept(request.LocalEndPoint, request.RemoteEndPoint, _port,
                 request.Headers["Host"], request.Headers["Origin"]))
             {
@@ -244,7 +251,7 @@ public sealed partial class YomoriMcpServer : IDisposable
                 var replies = new List<object>();
                 foreach (var item in root.EnumerateArray())
                 {
-                    var single = await ProcessRpcObjectAsync(item, ctx.Request).ConfigureAwait(false);
+                    var single = await ProcessRpcObjectAsync(item, ctx.Request, compact).ConfigureAwait(false);
                     if (single is not null) replies.Add(single);
                 }
                 if (replies.Count == 0) { ctx.Response.StatusCode = 202; return; }
@@ -257,7 +264,7 @@ public sealed partial class YomoriMcpServer : IDisposable
                 return;
             }
 
-            var reply = await ProcessRpcObjectAsync(root, ctx.Request).ConfigureAwait(false);
+            var reply = await ProcessRpcObjectAsync(root, ctx.Request, compact).ConfigureAwait(false);
             if (reply is null) { ctx.Response.StatusCode = 202; return; }
             await WriteJsonAsync(ctx, 200, reply).ConfigureAwait(false);
         }
@@ -266,7 +273,7 @@ public sealed partial class YomoriMcpServer : IDisposable
         finally { try { ctx.Response.Close(); } catch { } }
     }
 
-    private async Task<object?> ProcessRpcObjectAsync(JsonElement req, HttpListenerRequest http)
+    private async Task<object?> ProcessRpcObjectAsync(JsonElement req, HttpListenerRequest http, bool compact)
     {
         var hasId = req.TryGetProperty("id", out var idProp) && idProp.ValueKind is not JsonValueKind.Undefined;
         var reqId = hasId ? (JsonElement?)idProp.Clone() : null;
@@ -278,13 +285,13 @@ public sealed partial class YomoriMcpServer : IDisposable
         {
             object result = method switch
             {
-                "initialize" => BuildInitializeResult(req),
+                "initialize" => BuildInitializeResult(req, compact),
                 "ping" => new { },
-                "tools/list" => new { tools = ToolDefinitions },
+                "tools/list" => new { tools = compact ? DailyToolDefinitions : LegacyToolDefinitions },
                 "resources/list" => new { resources = Array.Empty<object>() },
                 "resources/templates/list" => new { resourceTemplates = Array.Empty<object>() },
                 "prompts/list" => new { prompts = Array.Empty<object>() },
-                "tools/call" => await DispatchToolAsync(req, http).ConfigureAwait(false),
+                "tools/call" => await DispatchToolAsync(req, http, compact).ConfigureAwait(false),
                 _ => throw new McpRpcException(-32601, $"未知方法：{method}"),
             };
             return new { jsonrpc = "2.0", id = reqId, result };
@@ -293,7 +300,7 @@ public sealed partial class YomoriMcpServer : IDisposable
         catch (Exception ex) { return RpcErr(reqId, -32603, ex.Message); }
     }
 
-    private static object BuildInitializeResult(JsonElement req)
+    private static object BuildInitializeResult(JsonElement req, bool compact)
     {
         var requested = req.TryGetProperty("params", out var p) && p.ValueKind == JsonValueKind.Object
             && p.TryGetProperty("protocolVersion", out var pv) && pv.ValueKind == JsonValueKind.String
@@ -304,15 +311,19 @@ public sealed partial class YomoriMcpServer : IDisposable
             protocolVersion = negotiated,
             capabilities = new { tools = new { listChanged = false } },
             serverInfo = new { name = "yomori", version = UpdateService.CurrentVersion },
-            instructions = ServerInstructions,
+            instructions = compact ? "Yomori 日常管理。用 settings/list 查可写偏好，用 task_plan/list 查通道编排。原窗口与帧工具使用 /mcp/。" : ServerInstructions,
         };
     }
 
-    private async Task<object> DispatchToolAsync(JsonElement root, HttpListenerRequest http)
+    private async Task<object> DispatchToolAsync(JsonElement root, HttpListenerRequest http, bool compact)
     {
         if (!root.TryGetProperty("params", out var p) || p.ValueKind != JsonValueKind.Object) throw new McpRpcException(-32602, "缺少 params");
         var tool = p.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
+        if (compact && Array.FindIndex(DailyToolDefinitions, item => item.name == tool) < 0)
+            throw new McpRpcException(-32602, "此工具不在日常端点；窗口与帧工具请使用 /mcp/。");
         var hasArgs = p.TryGetProperty("arguments", out var a) && a.ValueKind == JsonValueKind.Object;
+        if (tool is "yomori_settings" or "yomori_task_plan")
+            return await DailyManagementAsync(tool, a, http.Headers["Authorization"]).ConfigureAwait(false);
         if (tool is "yomori_frames" or "yomori_window_frames_open" or "yomori_frame_stream")
         {
             if (!hasArgs) return Err("缺少帧操作参数");
@@ -334,6 +345,9 @@ public sealed partial class YomoriMcpServer : IDisposable
         var windowV2 = tool == "yomori_window_screenshot" && hasArgs && a.ValueKind == JsonValueKind.Object && a.TryGetProperty("access", out _);
         if ((windowV2 || tool is "yomori_windows_list" or "yomori_window_pick") &&
             _access.TokenRequired && !_access.Authorized(http.Headers["Authorization"])) return Err("需要有效 Bearer 令牌");
+        if (tool == "yomori_scripts" && hasArgs && ReadString(a, "action") == "discover" &&
+            _access.TokenRequired && !_access.Authorized(http.Headers["Authorization"]))
+            return Err("扫描本机安装需要有效 Bearer 令牌。");
         var isReadOnly = tool is "yomori_scripts" or "yomori_status" or "yomori_screenshot" or "yomori_observe" or "yomori_windows_list"
             || tool == "yomori_window_screenshot" && (!windowV2 || a.GetProperty("access").ToString() == "observe")
             || (tool == "yomori_tasks" && (string.IsNullOrWhiteSpace(args.Action) || string.Equals(args.Action.Trim(), "list", StringComparison.OrdinalIgnoreCase)));
@@ -346,7 +360,7 @@ public sealed partial class YomoriMcpServer : IDisposable
 
         return tool switch
         {
-            "yomori_status" => await StatusAsync(args).ConfigureAwait(false),
+            "yomori_status" => await StatusAsync(args, compact).ConfigureAwait(false),
             "yomori_screenshot" or "yomori_observe" => await ScreenshotAsync(args).ConfigureAwait(false),
             "yomori_window_screenshot" => await WindowScreenshotAsync(a).ConfigureAwait(false),
             "yomori_window_input" => await WindowInputAsync(a).ConfigureAwait(false),
@@ -363,7 +377,7 @@ public sealed partial class YomoriMcpServer : IDisposable
         };
     }
 
-    private Task<object> StatusAsync(ToolArgs args) => OnUiAsync<object>(() =>
+    private Task<object> StatusAsync(ToolArgs args, bool compact) => OnUiAsync<object>(() =>
     {
         var list = ListRuntimesUnsafe();
         if (!string.IsNullOrWhiteSpace(args.EffectiveChannel))
@@ -372,6 +386,16 @@ public sealed partial class YomoriMcpServer : IDisposable
             if (m.Channel is null) return Err(m.Error);
             list = new List<ChannelRt> { m.Channel };
         }
+        if (compact)
+            return DailyResult(new
+            {
+                channels = list.Select(c => new { id = c.Id, name = c.Name, state = c.State, agentOnline = c.AgentOnline }).ToArray(),
+                isRunning = _vm.IsRunning,
+                controlAllowed = _vm.Config.McpAllowControl,
+                bearerConfigured = _access.TokenRequired,
+                preferencesAllowed = _vm.Config.McpAllowPreferences,
+                taskPlanAllowed = _vm.Config.McpAllowTaskPlan,
+            });
         var channels = list.Select(rt => new
         {
             id = rt.Id, name = rt.Name, user = rt.User, state = rt.State, clientMode = rt.Mode,
@@ -746,8 +770,16 @@ public sealed partial class YomoriMcpServer : IDisposable
     }
 
     private static bool EnvFlag(string name) => string.Equals((Environment.GetEnvironmentVariable(name) ?? "").Trim(), "1", StringComparison.Ordinal);
-    private static object Tool(string name, string title, string description, string schema, bool readOnly, bool destructive, bool idempotent, bool openWorld = false) =>
-        new { name, description, inputSchema = JsonDocument.Parse(schema).RootElement.Clone(), annotations = new { title, readOnlyHint = readOnly, destructiveHint = destructive, idempotentHint = idempotent, openWorldHint = openWorld } };
+    private static readonly McpTool[] LegacyToolDefinitions = ToolDefinitions.Where(t => t.name is not
+        ("yomori_settings" or "yomori_task_plan")).ToArray();
+    private static readonly McpTool[] DailyToolDefinitions = ToolDefinitions.Where(t => t.name is
+        "yomori_status" or "yomori_connect" or "yomori_tasks" or "yomori_stop"
+        or "yomori_scripts" or "yomori_script_package" or "yomori_script_task"
+        or "yomori_settings" or "yomori_task_plan").ToArray();
+
+    private sealed record McpTool(string name, string description, JsonElement inputSchema, object annotations);
+    private static McpTool Tool(string name, string title, string description, string schema, bool readOnly, bool destructive, bool idempotent, bool openWorld = false) =>
+        new(name, description, JsonSerializer.Deserialize<JsonElement>(schema), new { title, readOnlyHint = readOnly, destructiveHint = destructive, idempotentHint = idempotent, openWorldHint = openWorld });
     private static object RpcErr(JsonElement? id, int code, string message) => new { jsonrpc = "2.0", id, error = new { code, message } };
     private static object Ok(object data) => new { content = new[] { new { type = "text", text = JsonSerializer.Serialize(data, JsonWrite) } }, structuredContent = data };
     private static object Err(string message) => new { isError = true, content = new[] { new { type = "text", text = message } } };

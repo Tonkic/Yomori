@@ -15,6 +15,12 @@
     <Compile Include="OneDragonInstallationChecks.cs" />
     <Compile Include="ScriptVersionChecks.cs" />
     <Compile Include="ScriptMcpChecks.cs" />
+    <Compile Include="DailyMcpChecks.cs" />
+    <Compile Include="LocalScriptDiscoveryChecks.cs" />
+    <Compile Include="..\..\src\Yomori.App\Services\ScriptLocalDiscovery.cs" />
+    <Compile Include="..\..\src\Yomori.App\Services\YomoriMcpServer.Management.cs" />
+    <Compile Include="..\..\src\Yomori.App\Services\LocalMcpAccess.cs" />
+    <Compile Include="..\..\src\Yomori.App\Models\CloseDecision.cs" />
     <Compile Include="..\..\src\Yomori.App\Services\ScriptSetup.cs" />
     <Compile Include="..\..\src\Yomori.App\Services\ScriptTransferGate.cs" />
     <Compile Include="..\..\src\Yomori.App\Services\ScriptPackageInstall.cs" />

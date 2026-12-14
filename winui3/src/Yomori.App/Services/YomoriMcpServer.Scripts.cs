@@ -25,6 +25,45 @@ public sealed partial class YomoriMcpServer
         };
     }
 
+    private sealed record LocalEntryRef(string ProjectId, string Path, string Source, string Fingerprint,
+        long Expiry, CancellationToken Listener);
+    private readonly Dictionary<string, LocalEntryRef> _localEntries = new(StringComparer.Ordinal);
+    private bool _localScanBusy;
+
+    private async Task<object> DiscoverLocalAsync(LaunchPresetLibrary library, string? projectId, CancellationToken lifetime)
+    {
+        if (_localScanBusy) return ScriptError("busy", "本机脚本扫描正在进行。");
+        _localScanBusy = true;
+        try
+        {
+            var localIds = _vm.Config.Rdp.Channels.Where(x => x is not null && RdpTargets.IsLocal(x.Host))
+                .Select(x => x.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var paths = _vm.Tasks.Where(x => x.IsScriptTask &&
+                (string.IsNullOrEmpty(x.ChannelId) || localIds.Contains(x.ChannelId))).Select(x => x.ScriptPath).ToArray();
+            var result = await Task.Run(() => ScriptLocalDiscovery.Scan(library, paths, PackageRoot, lifetime, projectId), lifetime);
+            lifetime.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(library, LaunchPresetStore.Library))
+                return ScriptError("stale", "脚本适配已变化，请重新扫描。");
+            var tick = Environment.TickCount64;
+            foreach (var expired in _localEntries.Where(x => x.Value.Expiry <= tick || x.Value.Listener != lifetime)
+                .Select(x => x.Key).ToArray()) _localEntries.Remove(expired);
+            var entries = result.Entries.Select(hit =>
+            {
+                while (_localEntries.Count >= 80) _localEntries.Remove(_localEntries.Keys.First());
+                var id = Guid.NewGuid().ToString("N");
+                _localEntries.Add(id, new(hit.Project.Id, hit.Entry.Path, hit.Source, hit.Entry.Id, tick + 300_000, lifetime));
+                return new
+                {
+                    projectId = hit.Project.Id, source = hit.Source,
+                    managed = hit.Entry.Managed, recognized = true,
+                    entry = (hit.Entry with { Id = id }).Describe(),
+                };
+            }).ToArray();
+            return DailyResult(new { entries, truncated = result.Truncated, expiresIn = 300 });
+        }
+        finally { _localScanBusy = false; }
+    }
+
     private static object ScriptError(string code, string message) => new
     {
         isError = true, content = new[] { new { type = "text", text = message } },
@@ -72,6 +111,7 @@ public sealed partial class YomoriMcpServer
         var library = LaunchPresetStore.Library;
         var projects = library.Projects.Where(p => request.ProjectId is null || p.Id == request.ProjectId).ToArray();
         if (request.ProjectId is not null && projects.Length != 1) return ScriptError("not_found", "项目 ID 不存在或不唯一。");
+        if (request.Action == "discover") return await DiscoverLocalAsync(library, request.ProjectId, lifetime);
         var mirror = _vm.Config.PreferMirrorChyanForScripts;
         if (request.Action == "catalog") return Ok(new
         {
@@ -115,6 +155,15 @@ public sealed partial class YomoriMcpServer
             ReferenceEquals(library, LaunchPresetStore.Library) && snapshot == Revision();
         var entries = await Task.Run(() => ScriptSetup.Entries(library, project, PackageRoot, paths[project.Id]).ToList(), lifetime);
         var entry = entries.SingleOrDefault(e => e.Id == request.EntryId);
+        if (entry is null && request.EntryId is { } localId &&
+            _localEntries.TryGetValue(localId, out var localEntry) && localEntry.ProjectId == project.Id &&
+            localEntry.Expiry > Environment.TickCount64 && localEntry.Listener == lifetime)
+        {
+            if (tool != "yomori_script_task") return ScriptError("manual_required", "扫描入口只能用于任务绑定，不接管更新。");
+            var hit = await Task.Run(() => ScriptLocalDiscovery.Recheck(library, localEntry.Path, localEntry.Source, PackageRoot), lifetime);
+            if (hit is not null && hit.Project.Id == project.Id && hit.Entry.Id == localEntry.Fingerprint)
+                entry = hit.Entry;
+        }
         if (request.EntryId is not null && entry is null) return ScriptError("stale", "请重新查询可用入口。");
         if (!Current() || ScriptTransferGate.Busy) return ScriptError("stale", "任务、目录或权限已变更。");
         object? Confirm(object target, object preview)
@@ -165,8 +214,8 @@ public sealed partial class YomoriMcpServer
         if (!Current() || ScriptTransferGate.Busy) return ScriptError("stale", "请重新检查队列和脚本目录。");
         if (candidate is null) return ScriptError("manual_required", "没有可用的自动下载源，请在任务编排中选择安装目录或官方成品。");
         var package = candidate.Package;
-        if (entry is not null && ScriptInstalledVersion.Normalize(entry.Version) is { } local &&
-            ScriptInstalledVersion.NormalizeRelease(project, package.Version) is { } published && UpdateService.CompareVersions(local, published) >= 0)
+        if (entry is not null && ScriptInstalledVersion.Normalize(entry.Version) is { } installedVersion &&
+            ScriptInstalledVersion.NormalizeRelease(project, package.Version) is { } published && UpdateService.CompareVersions(installedVersion, published) >= 0)
             return Ok(new { status = "up_to_date" });
         var summary = new { projectId = project.Id, version = package.Version, source = candidate.Source,
             previousVersion = entry?.Version, updatesExisting = entry is not null, autoRun = false };

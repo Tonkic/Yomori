@@ -21,6 +21,13 @@ public sealed partial class YomoriMcpServer
         internal List<TaskConfig> Tasks => Config.Tasks;
         internal bool CanEditScripts = true;
         internal bool SaveOk = true;
+        internal bool SaveConfig() => SaveOk;
+        internal TestVm? ScriptEditor => null;
+        internal void ScriptEditSaved(Func<bool>? undo) { }
+        internal void RefreshScopeTasks() { }
+        internal void PublishMcpPreferenceChanges(IEnumerable<string> keys) { }
+        internal void RecordScriptUndo(Func<bool> undo) => Undo = undo;
+        internal bool TryUndoMcpTaskEdit(Func<bool> undo) => ReferenceEquals(Undo, undo) && undo();
         internal Func<bool> Undo = () => false;
         internal bool SaveScriptEdit(TaskConfig? current, TaskConfig draft) => ScriptSetup.SaveEdit(
             Tasks, Config.Rdp.Channels, current, draft, () => SaveOk, out Undo);

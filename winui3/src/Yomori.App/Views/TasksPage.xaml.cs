@@ -1041,6 +1041,13 @@ public sealed partial class TasksPage : Page
         _undoActions.Add(undo);
     }
 
+    internal bool TryUndoMcpTaskEdit(Func<bool> undo)
+    {
+        if (_undoActions.Count == 0 || !ReferenceEquals(_undoActions[^1], undo) || !undo()) return false;
+        _undoActions.RemoveAt(_undoActions.Count - 1);
+        return true;
+    }
+
     private void UndoLastTaskEdit()
     {
         if (VM.IsRunning || _dragTask is not null || _dragSubtaskParent is not null)
