@@ -156,12 +156,12 @@ public sealed partial class YomoriMcpServer
         var entries = await Task.Run(() => ScriptSetup.Entries(library, project, PackageRoot, paths[project.Id]).ToList(), lifetime);
         var entry = entries.SingleOrDefault(e => e.Id == request.EntryId);
         if (entry is null && request.EntryId is { } localId &&
-            _localEntries.TryGetValue(localId, out var local) && local.ProjectId == project.Id &&
-            local.Expiry > Environment.TickCount64 && local.Listener == lifetime)
+            _localEntries.TryGetValue(localId, out var localEntry) && localEntry.ProjectId == project.Id &&
+            localEntry.Expiry > Environment.TickCount64 && localEntry.Listener == lifetime)
         {
             if (tool != "yomori_script_task") return ScriptError("manual_required", "扫描入口只能用于任务绑定，不接管更新。");
-            var hit = await Task.Run(() => ScriptLocalDiscovery.Recheck(library, local.Path, local.Source, PackageRoot), lifetime);
-            if (hit is not null && hit.Project.Id == project.Id && hit.Entry.Id == local.Fingerprint)
+            var hit = await Task.Run(() => ScriptLocalDiscovery.Recheck(library, localEntry.Path, localEntry.Source, PackageRoot), lifetime);
+            if (hit is not null && hit.Project.Id == project.Id && hit.Entry.Id == localEntry.Fingerprint)
                 entry = hit.Entry;
         }
         if (request.EntryId is not null && entry is null) return ScriptError("stale", "请重新查询可用入口。");
@@ -214,8 +214,8 @@ public sealed partial class YomoriMcpServer
         if (!Current() || ScriptTransferGate.Busy) return ScriptError("stale", "请重新检查队列和脚本目录。");
         if (candidate is null) return ScriptError("manual_required", "没有可用的自动下载源，请在任务编排中选择安装目录或官方成品。");
         var package = candidate.Package;
-        if (entry is not null && ScriptInstalledVersion.Normalize(entry.Version) is { } local &&
-            ScriptInstalledVersion.NormalizeRelease(project, package.Version) is { } published && UpdateService.CompareVersions(local, published) >= 0)
+        if (entry is not null && ScriptInstalledVersion.Normalize(entry.Version) is { } installedVersion &&
+            ScriptInstalledVersion.NormalizeRelease(project, package.Version) is { } published && UpdateService.CompareVersions(installedVersion, published) >= 0)
             return Ok(new { status = "up_to_date" });
         var summary = new { projectId = project.Id, version = package.Version, source = candidate.Source,
             previousVersion = entry?.Version, updatesExisting = entry is not null, autoRun = false };

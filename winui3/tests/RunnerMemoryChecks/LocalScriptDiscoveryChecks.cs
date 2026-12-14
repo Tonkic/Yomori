@@ -43,6 +43,27 @@ public sealed partial class YomoriMcpServer
         Check(ScriptLocalDiscovery.RegistryExecutable("\"C:\\Apps\\launcher.exe\",0") == @"C:\Apps\launcher.exe", "quoted icon");
         Check(ScriptLocalDiscovery.RegistryExecutable(@"C:\Apps\launcher.exe /run") is null, "no command parsing");
 
+        // This is a real installation, not a collection. A complex dependency tree must
+        // not consume any of the selected-directory budget once its launcher is identified.
+        var checkout = Path.GetDirectoryName(zzz)!;
+        for (int i = 0; i < 35; i++)
+            Directory.CreateDirectory(Path.Combine(checkout, "dependency-" + i, "nested"));
+        Directory.CreateDirectory(Path.Combine(checkout, ".venv", "Lib"));
+        var nativeRoot = ScriptLocalDiscovery.Scan(library, Array.Empty<string>(), PackageRoot, default,
+            selectedRoots: [checkout], includeSystem: false);
+        Check(!nativeRoot.Truncated && nativeRoot.SelectedDirectories == 1 &&
+            nativeRoot.Entries.Any(x => x.Project.Id == "zzz"), "confirmed install does not descend");
+
+        // The 31st eligible directory is a lookahead. The whole collection cannot be
+        // reported complete, even with global budget remaining.
+        var collection = Directory.CreateDirectory(Path.Combine(root, "collection")).FullName;
+        for (int i = 0; i < 31; i++) Directory.CreateDirectory(Path.Combine(collection, "folder-" + i));
+        var partial = ScriptLocalDiscovery.Scan(library, [ok], PackageRoot, default,
+            selectedRoots: [collection], includeSystem: false);
+        Check(partial.Truncated && partial.SelectedDirectories == 31 &&
+            partial.Entries.Any(x => x.Project.Id == "okef" && x.Source == "registered"),
+            "lookahead reports incomplete collection without blocking a registered entry");
+
         _vm.RdpSettings.Enabled = true;
         _vm.RdpSettings.Channels = [new RdpChannel { Id = "existing", User = "fixture", Enabled = true },
             new RdpChannel { Id = "new", User = "fixture2", Enabled = true }];
@@ -79,6 +100,22 @@ public sealed partial class YomoriMcpServer
         Check((await Bind(fresh)).GetProperty("status").GetString() == "saved", "local reference binds");
         var added = _vm.Tasks.Single(x => x.ChannelId == "new" && x.IsScriptTask);
         Check(!added.Enabled && added.ScriptPath == zzz, "bind native executable, never enable automatically");
+        var persisted = JsonSerializer.Deserialize<TaskConfig>(JsonSerializer.Serialize(added))!;
+        Check(persisted.ScriptProjectId == "zzz" && persisted.ScriptPath == zzz && !persisted.Enabled,
+            "binding and project identity persist");
+        var installed = await ScriptsAsync("yomori_scripts", JsonSerializer.SerializeToElement(
+            new { action = "installed", projectId = "zzz", channelId = "new" }));
+        var rows = JsonSerializer.SerializeToElement(installed).GetProperty("structuredContent");
+        Check(rows.GetProperty("entries").EnumerateArray().Any(x =>
+            x.GetProperty("projectId").GetString() == "zzz" &&
+            x.GetProperty("entry").GetProperty("file").GetString() == OneDragonInstallation.SourceLauncher &&
+            !x.GetProperty("entry").GetProperty("managed").GetBoolean()), "installed lists bound source launcher as unmanaged");
+        Check(ScriptSetup.Entries(library, library.Projects.Single(x => x.Id == "zzz"), PackageRoot,
+            [persisted.ScriptPath]).Any(x => x.Path == persisted.ScriptPath && !x.Managed),
+            "reloaded binding retains installed listing");
+
+        File.SetLastWriteTimeUtc(zzz, File.GetLastWriteTimeUtc(zzz).AddMinutes(-10));
+        Check((await Bind()).GetProperty("status").GetString() == "stale", "changed launcher invalidates reference");
         _localEntries[id] = _localEntries[id] with { Expiry = Environment.TickCount64 - 1 };
         Check((await Bind()).GetProperty("status").GetString() == "stale", "expired references refused");
     }

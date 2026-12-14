@@ -13,6 +13,14 @@ internal static class ScriptLocalDiscovery
 {
     internal const int ResultLimit = 40;
     private const int DirectoryLimit = 120;
+    private const int SelectedDirectoryBudget = 64;
+    private const int ChildLimit = 30;
+    private const int ChildInspectionLimit = 100;
+    private static readonly HashSet<string> SkippedDirectories = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "venv", "node_modules", "__pycache__", "logs", "log", "cache", "caches",
+        "assets", "config", "plugins", "site-packages", "src",
+    };
     private const int RegistryLimit = 400;
     private const int FileLimit = 160;
     private const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall";
@@ -25,7 +33,7 @@ internal static class ScriptLocalDiscovery
 
     internal sealed record Found(LaunchProject Project, ScriptSetup.Entry Entry, string Source);
     internal sealed record Candidate(string Path, string Source);
-    internal sealed record ScanResult(IReadOnlyList<Found> Entries, bool Truncated);
+    internal sealed record ScanResult(IReadOnlyList<Found> Entries, bool Truncated, int SelectedDirectories = 0);
 
     internal static bool AddUserRoot(string path)
     {
@@ -40,77 +48,112 @@ internal static class ScriptLocalDiscovery
     }
 
     internal static ScanResult Scan(LaunchPresetLibrary library, IEnumerable<string> registered, string packageRoot,
-        CancellationToken token, string? projectId = null)
+        CancellationToken token, string? projectId = null, IReadOnlyList<string>? selectedRoots = null, bool includeSystem = true)
     {
         string[] roots;
-        lock (RootGate) roots = LocalRoots.ToArray();
+        lock (RootGate) roots = (selectedRoots ?? LocalRoots).Take(4).ToArray();
         var projects = library.Projects.Where(x => projectId is null || x.Id == projectId).ToArray();
         var names = EntryNames(library, projects);
+        var allNames = projectId is null ? names : EntryNames(library, library.Projects);
         var candidates = registered.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase)
             .Take(40).Select(x => new Candidate(x, "registered")).ToList();
-        var checkedDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         bool truncated = false;
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
         budget.CancelAfter(TimeSpan.FromSeconds(5));
-        var stop = budget.Token;
+        using var autoBudget = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
+        autoBudget.CancelAfter(TimeSpan.FromSeconds(2.5));
 
-        void ReadFolder(string folder, string source, int depth)
+        void ReadFolder(string folder, string source, int depth, HashSet<string> visited, int limit, CancellationToken stop)
         {
-            if (stop.IsCancellationRequested || checkedDirectories.Count >= DirectoryLimit)
+            if (stop.IsCancellationRequested)
             {
                 truncated = true;
                 return;
             }
-            if (SafePath(folder, directory: true) is not { } normalized || !checkedDirectories.Add(normalized))
+            if (SafePath(folder, directory: true) is not { } normalized || visited.Contains(normalized))
                 return;
+            if (visited.Count >= limit)
+            {
+                truncated = true;
+                return;
+            }
+            visited.Add(normalized);
             try
             {
-                foreach (string name in names)
+                bool installation = false;
+                foreach (string name in (depth > 0 ? allNames : names))
                 {
                     if (stop.IsCancellationRequested) { truncated = true; return; }
                     var path = Path.Combine(normalized, name);
-                    if (File.Exists(path)) candidates.Add(new Candidate(path, source));
+                    if (!File.Exists(path)) continue;
+                    if (names.Contains(name)) candidates.Add(new Candidate(path, source));
+                    if (!installation && depth > 0)
+                        installation = Recheck(library, path, source, packageRoot) is not null;
                 }
-                if (depth == 0) return;
-                // Enumerate at most two levels, without following junctions or enumerating a drive root.
-                foreach (var child in Directory.EnumerateDirectories(normalized, "*", Top).Take(30))
+                // An installation root has its own native entry; dependencies and scripts beneath
+                // it are not additional installed projects. A collection folder is searched below.
+                if (depth == 0 || installation) return;
+                int inspected = 0, eligible = 0;
+                foreach (var child in Directory.EnumerateDirectories(normalized, "*", Top))
                 {
-                    if (stop.IsCancellationRequested || checkedDirectories.Count >= DirectoryLimit)
+                    if (stop.IsCancellationRequested || ++inspected > ChildInspectionLimit)
                     {
                         truncated = true;
                         return;
                     }
-                    ReadFolder(child, source, depth - 1);
+                    var name = Path.GetFileName(child);
+                    if (name.StartsWith('.') || SkippedDirectories.Contains(name)) continue;
+                    if (++eligible > ChildLimit || visited.Count >= limit)
+                    {
+                        truncated = true;
+                        return;
+                    }
+                    ReadFolder(child, source, depth - 1, visited, limit, stop);
                 }
             }
             catch (Exception ex) when (IsScanError(ex)) { }
         }
 
-        // A selected folder receives budget before automatic sources.
-        foreach (var root in roots) ReadFolder(root, "selected_folder", 2);
-        foreach (var project in projects)
+        // Partition directory and time budgets: a selected collection cannot starve automatic sources.
+        var automatic = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void ReadAutomatic(string path, string source, int depth = 0) =>
+            ReadFolder(path, source, depth, automatic, DirectoryLimit - SelectedDirectoryBudget, autoBudget.Token);
+
+        if (includeSystem)
         {
-            ReadFolder(ScriptSetup.Folder(packageRoot, project), "managed_directory", 1);
-            if (stop.IsCancellationRequested) break;
-        }
-        var appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (Path.IsPathFullyQualified(appData))
-        {
-            foreach (var name in names)
+            foreach (var project in projects)
             {
-                if (stop.IsCancellationRequested) break;
-                var stem = Path.GetFileNameWithoutExtension(name);
-                ReadFolder(Path.Combine(appData, stem), "known_location", 0);
-                ReadFolder(Path.Combine(appData, "Programs", stem), "known_location", 0);
+                ReadAutomatic(ScriptSetup.Folder(packageRoot, project), "managed_directory", 1);
+                if (autoBudget.IsCancellationRequested) break;
             }
+            var appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (Path.IsPathFullyQualified(appData))
+            {
+                foreach (var name in names)
+                {
+                    if (autoBudget.IsCancellationRequested) break;
+                    var stem = Path.GetFileNameWithoutExtension(name);
+                    ReadAutomatic(Path.Combine(appData, stem), "known_location");
+                    ReadAutomatic(Path.Combine(appData, "Programs", stem), "known_location");
+                }
+            }
+            if (OperatingSystem.IsWindows() && !autoBudget.IsCancellationRequested)
+                VisitRegistry(autoBudget.Token, location => ReadAutomatic(location, "registry"),
+                    icon => candidates.Add(new Candidate(icon, "registry")));
+            truncated |= autoBudget.IsCancellationRequested;
         }
-        if (OperatingSystem.IsWindows() && !stop.IsCancellationRequested)
-            VisitRegistry(stop, location => ReadFolder(location, "registry", 0),
-                icon => candidates.Add(new Candidate(icon, "registry")));
+
+        int selectedCount = 0;
+        foreach (var root in roots)
+        {
+            var selected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            ReadFolder(root, "selected_folder", 2, selected, SelectedDirectoryBudget / roots.Length, budget.Token);
+            selectedCount += selected.Count;
+        }
         token.ThrowIfCancellationRequested();
-        // Even if topology discovery times out, preserve validated entries already gathered.
         var result = Resolve(library, candidates, packageRoot, token, projectId);
-        return result with { Truncated = result.Truncated || truncated || stop.IsCancellationRequested };
+        return result with { Truncated = result.Truncated || truncated || budget.IsCancellationRequested,
+            SelectedDirectories = selectedCount };
     }
 
     private static HashSet<string> EntryNames(LaunchPresetLibrary library, IEnumerable<LaunchProject> projects) =>
