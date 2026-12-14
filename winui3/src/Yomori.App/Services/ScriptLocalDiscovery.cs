@@ -33,7 +33,9 @@ internal static class ScriptLocalDiscovery
 
     internal sealed record Found(LaunchProject Project, ScriptSetup.Entry Entry, string Source);
     internal sealed record Candidate(string Path, string Source);
-    internal sealed record ScanResult(IReadOnlyList<Found> Entries, bool Truncated, int SelectedDirectories = 0);
+    internal sealed record ScanResult(IReadOnlyList<Found> Entries, bool Truncated,
+        int SelectedDirectories = 0, int AutomaticDirectories = 0);
+    internal sealed record RegistryHint(string? Name, string? Location, string? Icon);
 
     internal static bool AddUserRoot(string path)
     {
@@ -48,7 +50,8 @@ internal static class ScriptLocalDiscovery
     }
 
     internal static ScanResult Scan(LaunchPresetLibrary library, IEnumerable<string> registered, string packageRoot,
-        CancellationToken token, string? projectId = null, IReadOnlyList<string>? selectedRoots = null, bool includeSystem = true)
+        CancellationToken token, string? projectId = null, IReadOnlyList<string>? selectedRoots = null, bool includeSystem = true,
+        IReadOnlyList<RegistryHint>? registryHints = null)
     {
         string[] roots;
         lock (RootGate) roots = (selectedRoots ?? LocalRoots).Take(4).ToArray();
@@ -119,6 +122,20 @@ internal static class ScriptLocalDiscovery
         void ReadAutomatic(string path, string source, int depth = 0) =>
             ReadFolder(path, source, depth, automatic, DirectoryLimit - SelectedDirectoryBudget, autoBudget.Token);
 
+        var aliases = RegistryAliases(projects);
+        void ReadRegistryHint(RegistryHint hint)
+        {
+            var icon = RegistryExecutable(hint.Icon);
+            var recognizedIcon = icon is not null && names.Contains(Path.GetFileName(icon));
+            if (recognizedIcon) candidates.Add(new Candidate(icon!, "registry"));
+            if (hint.Location is not { Length: > 0 } location) return;
+            // The registry's many unrelated InstallLocation values are hints, not scan roots.
+            // Select a relevant record before probing the filesystem or spending directory slots.
+            if (recognizedIcon || RegistryNameMatches(hint.Name, aliases) ||
+                RegistryNameMatches(Path.GetFileName(Path.TrimEndingDirectorySeparator(location.Trim().Trim('"'))), aliases))
+                ReadAutomatic(location, "registry");
+        }
+
         if (includeSystem)
         {
             foreach (var project in projects)
@@ -137,11 +154,18 @@ internal static class ScriptLocalDiscovery
                     ReadAutomatic(Path.Combine(appData, "Programs", stem), "known_location");
                 }
             }
-            if (OperatingSystem.IsWindows() && !autoBudget.IsCancellationRequested)
-                VisitRegistry(autoBudget.Token, location => ReadAutomatic(location, "registry"),
-                    icon => candidates.Add(new Candidate(icon, "registry")));
-            truncated |= autoBudget.IsCancellationRequested;
         }
+        if (registryHints is not null)
+        {
+            foreach (var hint in registryHints.Take(RegistryLimit))
+            {
+                if (autoBudget.IsCancellationRequested) break;
+                ReadRegistryHint(hint);
+            }
+        }
+        else if (includeSystem && OperatingSystem.IsWindows() && !autoBudget.IsCancellationRequested)
+            VisitRegistry(autoBudget.Token, ReadRegistryHint);
+        if (includeSystem || registryHints is not null) truncated |= autoBudget.IsCancellationRequested;
 
         int selectedCount = 0;
         foreach (var root in roots)
@@ -153,7 +177,7 @@ internal static class ScriptLocalDiscovery
         token.ThrowIfCancellationRequested();
         var result = Resolve(library, candidates, packageRoot, token, projectId);
         return result with { Truncated = result.Truncated || truncated || budget.IsCancellationRequested,
-            SelectedDirectories = selectedCount };
+            SelectedDirectories = selectedCount, AutomaticDirectories = automatic.Count };
     }
 
     private static HashSet<string> EntryNames(LaunchPresetLibrary library, IEnumerable<LaunchProject> projects) =>
@@ -228,7 +252,44 @@ internal static class ScriptLocalDiscovery
         }
     }
 
-    private static void VisitRegistry(CancellationToken token, Action<string> folder, Action<string> icon)
+    private static HashSet<string> RegistryAliases(IEnumerable<LaunchProject> projects)
+    {
+        var aliases = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var project in projects)
+        {
+            void Add(string? value)
+            {
+                var key = RegistryNameKey(value);
+                if (key.Length >= 3 && key is not ("game" or "main" or "launcher" or "start" or "setup" or "assistant" or "runtime"))
+                    aliases.Add(key);
+            }
+            Add(project.Id);
+            Add(project.Name);
+            Add(project.MirrorChyanRid);
+            foreach (var entry in project.Entries)
+            {
+                var stem = RegistryNameKey(Path.GetFileNameWithoutExtension(entry));
+                Add(stem);
+                foreach (var suffix in new[] { "runtimelauncher", "launcher" })
+                    if (stem.Length > suffix.Length && stem.EndsWith(suffix, StringComparison.Ordinal))
+                        Add(stem[..^suffix.Length]);
+            }
+        }
+        return aliases;
+    }
+
+    private static bool RegistryNameMatches(string? value, HashSet<string> aliases)
+    {
+        var key = RegistryNameKey(value);
+        return key.Length != 0 && (aliases.Contains(key) ||
+            aliases.Any(alias => alias.Length >= 4 && key.Contains(alias, StringComparison.Ordinal)));
+    }
+
+    private static string RegistryNameKey(string? value) =>
+        value is { Length: > 0 and <= 512 }
+            ? new string(value.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray()) : string.Empty;
+
+    private static void VisitRegistry(CancellationToken token, Action<RegistryHint> visit)
     {
         foreach (var hive in new[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
         foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
@@ -245,8 +306,9 @@ internal static class ScriptLocalDiscovery
                     try
                     {
                         using var app = key.OpenSubKey(name, writable: false);
-                        if (app?.GetValue("InstallLocation") is string dir) folder(dir);
-                        if (RegistryExecutable(app?.GetValue("DisplayIcon") as string) is { } executable) icon(executable);
+                        if (app is not null)
+                            visit(new RegistryHint(app.GetValue("DisplayName") as string,
+                                app.GetValue("InstallLocation") as string, app.GetValue("DisplayIcon") as string));
                     }
                     catch (Exception ex) when (IsScanError(ex)) { }
                 }

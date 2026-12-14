@@ -64,6 +64,18 @@ public sealed partial class YomoriMcpServer
             partial.Entries.Any(x => x.Project.Id == "okef" && x.Source == "registered"),
             "lookahead reports incomplete collection without blocking a registered entry");
 
+        // Unrelated installed applications must be filtered before probing valid directories.
+        var registry = Enumerable.Range(0, 112).Select(i => new ScriptLocalDiscovery.RegistryHint(
+            $"Unrelated Office Component {i}", Directory.CreateDirectory(Path.Combine(root, "component-" + i)).FullName,
+            $"unrelated-component-{i}.exe,0")).ToList();
+        registry.Add(new("OK-EF 2.0", Path.GetDirectoryName(ok), null)); // DisplayName.
+        registry.Add(new("Local Utility", checkout, $"{zzz},0"));   // DisplayIcon.
+        var registryScan = ScriptLocalDiscovery.Scan(library, Array.Empty<string>(), PackageRoot, default,
+            selectedRoots: [], includeSystem: false, registryHints: registry);
+        Check(!registryScan.Truncated && registryScan.AutomaticDirectories == 2 &&
+            registryScan.Entries.Where(x => x.Source == "registry").Select(x => x.Project.Id)
+                .ToHashSet().SetEquals(["okef", "zzz"]), "registry relevance before directory budget");
+
         _vm.RdpSettings.Enabled = true;
         _vm.RdpSettings.Channels = [new RdpChannel { Id = "existing", User = "fixture", Enabled = true },
             new RdpChannel { Id = "new", User = "fixture2", Enabled = true }];
