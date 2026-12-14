@@ -226,8 +226,9 @@ public sealed partial class YomoriMcpServer
             _vm.ScriptEditor?.ScriptEditSaved(null);
             return true;
         }
-        _lastDailyUndo = (channel, Undo);
-        _vm.RecordScriptUndo(Undo);
+        Func<bool> undo = Undo;
+        _lastDailyUndo = (channel, undo);
+        _vm.RecordScriptUndo(undo);
         return TaskPlanSaved(channel);
     }
 

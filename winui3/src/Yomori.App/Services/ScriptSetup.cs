@@ -23,7 +23,7 @@ internal sealed record ScriptRequest(string Action, string? ProjectId, string? C
         var action = Need("action");
         var request = (tool, action) switch
         {
-            ("yomori_scripts", "catalog") => new ScriptRequest(action, Read("projectId"), null, null, null, null, null, null),
+            ("yomori_scripts", "catalog" or "discover") => new ScriptRequest(action, Read("projectId"), null, null, null, null, null, null),
             ("yomori_scripts", "installed") => new ScriptRequest(action, Read("projectId"), Read("channelId"), null, null, null, null, null),
             ("yomori_scripts", "inspect") or ("yomori_script_package", "cancel") =>
                 new ScriptRequest(action, null, null, null, null, null, null, Need("operationId")),

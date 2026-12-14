@@ -1,0 +1,85 @@
+using System.Text.Json;
+using Yomori.Models;
+
+namespace Yomori.Services;
+
+public sealed partial class YomoriMcpServer
+{
+    internal static async Task CheckLocalDiscoveryAsync()
+    {
+        var server = new YomoriMcpServer();
+        var root = Directory.CreateTempSubdirectory("yomori-local-fixture-").FullName;
+        try { await server.ExerciseLocalDiscoveryAsync(root); }
+        finally
+        {
+            server._listenerCts.Cancel();
+            server._listenerCts.Dispose();
+            Directory.Delete(root, recursive: true);
+            Directory.Delete(server.PackageRoot, recursive: true);
+        }
+    }
+
+    private async Task ExerciseLocalDiscoveryAsync(string root)
+    {
+        string Fixture(string folder, string file, bool executable = true)
+        {
+            var path = Path.Combine(Directory.CreateDirectory(Path.Combine(root, folder)).FullName, file);
+            if (executable) File.Copy(Environment.ProcessPath!, path);
+            else File.WriteAllText(path, "not a Windows program");
+            return path;
+        }
+
+        var ok = Fixture("installed", "ok-ef.exe");
+        var zzz = Fixture("checkout", OneDragonInstallation.SourceLauncher);
+        var fake = Fixture("fake", "ok-ef.exe", false);
+        var wrapper = Fixture("scripts", "onedragon.cmd", false);
+        var library = LaunchPresetStore.Library;
+        var fixtures = new[] { ok, ok, zzz, fake, wrapper };
+        var found = ScriptLocalDiscovery.Resolve(library, fixtures.Select(x =>
+            new ScriptLocalDiscovery.Candidate(x, "selected_folder")), PackageRoot, default);
+        Check(found.Entries.Count == 2 && found.Entries.Select(x => x.Project.Id).ToHashSet().SetEquals(["okef", "zzz"]),
+            "native executable identity, deduplication and invalid candidate refusal");
+        Check(found.Entries.All(x => !x.Entry.Managed && x.Entry.Choices.Count > 0), "local unmanaged presets");
+        Check(ScriptLocalDiscovery.RegistryExecutable("\"C:\\Apps\\launcher.exe\",0") == @"C:\Apps\launcher.exe", "quoted icon");
+        Check(ScriptLocalDiscovery.RegistryExecutable(@"C:\Apps\launcher.exe /run") is null, "no command parsing");
+
+        _vm.RdpSettings.Enabled = true;
+        _vm.RdpSettings.Channels = [new RdpChannel { Id = "existing", User = "fixture", Enabled = true },
+            new RdpChannel { Id = "new", User = "fixture2", Enabled = true }];
+        _vm.Tasks.Add(new TaskConfig { ChannelId = "existing", ScriptPath = zzz });
+        var listed = await ScriptsAsync("yomori_scripts", JsonSerializer.SerializeToElement(new { action = "discover", projectId = "zzz" }));
+        var text = JsonSerializer.SerializeToElement(listed).GetProperty("content")[0].GetProperty("text").GetString()!;
+        Check(!text.Contains("yomori-local-fixture") && !text.Contains(root), "no path in discovery");
+        var match = JsonSerializer.Deserialize<JsonElement>(text).GetProperty("entries").EnumerateArray()
+            .First(x => x.GetProperty("source").GetString() == "registered");
+        var entry = match.GetProperty("entry");
+        var id = entry.GetProperty("entryId").GetString()!;
+        var preset = entry.GetProperty("presets")[0].GetProperty("presetId").GetString();
+
+        async Task<JsonElement> Bind(string? confirmation = null)
+        {
+            var args = new Dictionary<string, string>
+            {
+                ["action"] = "create", ["projectId"] = "zzz", ["channelId"] = "new",
+                ["entryId"] = id, ["presetId"] = preset!,
+            };
+            if (confirmation is not null) args["confirmation"] = confirmation;
+            var result = await ScriptsAsync("yomori_script_task", JsonSerializer.SerializeToElement(args));
+            return JsonSerializer.SerializeToElement(result).GetProperty("structuredContent");
+        }
+        var preview = await Bind();
+        Check(preview.GetProperty("status").GetString() == "confirmation_required" && _vm.Tasks.Count == 1,
+            "read and preview do not mutate tasks");
+        var confirmation = preview.GetProperty("confirmation").GetString();
+        _vm.SaveOk = false;
+        Check((await Bind(confirmation)).GetProperty("status").GetString() == "save_failed" && _vm.Tasks.Count == 1,
+            "save failure rolls back");
+        _vm.SaveOk = true;
+        var fresh = (await Bind()).GetProperty("confirmation").GetString();
+        Check((await Bind(fresh)).GetProperty("status").GetString() == "saved", "local reference binds");
+        var added = _vm.Tasks.Single(x => x.ChannelId == "new" && x.IsScriptTask);
+        Check(!added.Enabled && added.ScriptPath == zzz, "bind native executable, never enable automatically");
+        _localEntries[id] = _localEntries[id] with { Expiry = Environment.TickCount64 - 1 };
+        Check((await Bind()).GetProperty("status").GetString() == "stale", "expired references refused");
+    }
+}

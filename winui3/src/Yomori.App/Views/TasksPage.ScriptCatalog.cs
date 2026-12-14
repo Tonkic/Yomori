@@ -164,6 +164,7 @@ public sealed partial class TasksPage
         {
             Title = header,
             PrimaryButtonText = "选择并加入队列",
+            SecondaryButtonText = remote ? string.Empty : "扫描本机",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
             IsPrimaryButtonEnabled = false,
@@ -271,6 +272,11 @@ public sealed partial class TasksPage
             await DialogHelper.ToUiThreadAsync(window);
             if (!_isPageLoaded || VM.SelectedScope?.Id != scope.Id) return;
 
+            if (result == ContentDialogResult.Secondary)
+            {
+                await ShowLocalScriptsAsync(window, scope.Id);
+                return;
+            }
             var selected = result == ContentDialogResult.Primary ? list.SelectedItem as ScriptCatalogItem : null;
             var project = selected is null ? null : LaunchPresetStore.Library.Projects.FirstOrDefault(candidate =>
                 candidate.Id.Equals(selected.Project.Id, StringComparison.OrdinalIgnoreCase));
@@ -294,6 +300,89 @@ public sealed partial class TasksPage
             dialogOpen = false;
             ScriptAdaptationUpdates.LibraryChanged -= OnLibraryChanged;
             _scriptCatalogOpen = false;
+        }
+    }
+
+    private async Task ShowLocalScriptsAsync(Window window, string channelId)
+    {
+        var packageRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Yomori", "ScriptPackages");
+        while (_isPageLoaded && VM.SelectedScope?.Id == channelId && VM.CanEditScripts &&
+            !ScriptRunsOnRemoteHost(channelId))
+        {
+            var library = LaunchPresetStore.Library;
+            var paths = VM.Tasks.Where(t => t.IsScriptTask && !ScriptRunsOnRemoteHost(t))
+                .Select(t => t.ScriptPath).ToArray();
+            var result = await Task.Run(() => ScriptLocalDiscovery.Scan(library, paths, packageRoot, CancellationToken.None));
+            await DialogHelper.ToUiThreadAsync(window);
+            if (!_isPageLoaded || VM.SelectedScope?.Id != channelId || !VM.CanEditScripts) return;
+
+            var list = new ListView { SelectionMode = ListViewSelectionMode.Single, MaxHeight = 300, MinWidth = 300 };
+            AutomationProperties.SetName(list, "本机已安装的脚本");
+            foreach (var hit in result.Entries)
+            {
+                var location = Path.GetDirectoryName(hit.Entry.Path);
+                var label = $"{hit.Project.Name} · {hit.Entry.Version ?? "版本未知"}";
+                var row = new StackPanel { Spacing = 2 };
+                row.Children.Add(new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap });
+                row.Children.Add(new TextBlock
+                {
+                    Text = $"{(hit.Entry.Managed ? "Yomori 受管" : "独立安装")} · {location}",
+                    TextWrapping = TextWrapping.Wrap, Opacity = 0.75,
+                });
+                list.Items.Add(new ListViewItem { Content = row, Tag = hit });
+            }
+            var content = new StackPanel { Spacing = 8 };
+            content.Children.Add(new TextBlock
+            {
+                Text = result.Entries.Count == 0 ? "没找到已识别的启动器，可选择现有脚本目录再扫描。"
+                    : "只读取本机启动器，不运行或修改安装。新增任务保持停用。", TextWrapping = TextWrapping.Wrap,
+            });
+            if (result.Truncated)
+                content.Children.Add(new TextBlock { Text = "部分位置未扫描，可选择更具体的目录。", TextWrapping = TextWrapping.Wrap });
+            content.Children.Add(list);
+            var dialog = new ContentDialog
+            {
+                Title = "本机已安装的脚本", Content = content, CloseButtonText = "取消",
+                PrimaryButtonText = "添加为停用任务", SecondaryButtonText = "选择搜索目录",
+                IsPrimaryButtonEnabled = false,
+            };
+            list.SelectionChanged += (_, _) => dialog.IsPrimaryButtonEnabled = list.SelectedItem is ListViewItem;
+            var choice = await DialogHelper.ShowAsync(dialog);
+            await DialogHelper.ToUiThreadAsync(window);
+            if (choice == ContentDialogResult.Secondary)
+            {
+                if (await DialogHelper.PickFolderAsync() is not { } folder) return;
+                if (!ScriptLocalDiscovery.AddUserRoot(folder))
+                {
+                    await DialogHelper.ShowMessageAsync("不能扫描此位置", "请选择本机固定磁盘上的脚本目录，不能选磁盘根目录或链接。");
+                    return;
+                }
+                continue;
+            }
+            if (choice != ContentDialogResult.Primary || list.SelectedItem is not ListViewItem
+                { Tag: ScriptLocalDiscovery.Found selected }) return;
+            var current = await Task.Run(() => ScriptLocalDiscovery.Recheck(library, selected.Entry.Path, selected.Source, packageRoot));
+            await DialogHelper.ToUiThreadAsync(window);
+            if (!_isPageLoaded || VM.SelectedScope?.Id != channelId || !VM.CanEditScripts ||
+                ScriptRunsOnRemoteHost(channelId)) return;
+            if (current is null || current.Entry.Id != selected.Entry.Id || !ReferenceEquals(library, LaunchPresetStore.Library))
+            {
+                await DialogHelper.ShowMessageAsync("入口已变化", "请重新扫描后再添加。");
+                return;
+            }
+            if (VM.Tasks.Any(x => x.IsScriptTask && string.Equals(x.ChannelId, channelId, StringComparison.OrdinalIgnoreCase) &&
+                (x.ScriptProjectId == current.Project.Id ||
+                 string.Equals(x.ScriptPath, current.Entry.Path, StringComparison.OrdinalIgnoreCase))))
+            {
+                await DialogHelper.ShowMessageAsync("该通道已有此脚本", "现有任务保持不变。可以选择其他通道，或在现有任务里核对绑定后替换。");
+                return;
+            }
+            var draft = ScriptSetup.NewScript(current.Project, channelId);
+            ScriptSetup.Bind(draft, current.Entry.Path, LaunchPresetResolver.Primary(current.Entry.Choices), current.Entry.Log, library.Rev);
+            if (!VM.SaveScriptEdit(null, draft))
+                await DialogHelper.ShowMessageAsync("未保存", "请确认队列已停止、任务编辑已结束，再重试。");
+            return;
         }
     }
 

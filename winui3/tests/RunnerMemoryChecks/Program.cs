@@ -36,6 +36,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("TaskConfig.Clone detaches listeners and deep copies subtasks", () => { TestTaskConfigClone(); return Task.CompletedTask; }),
     ("Unconfigured catalog tasks survive reload and do not start a channel", () => { TestCatalogTaskPlanning(); return Task.CompletedTask; }),
     ("Client modes preserve legacy routing and recognize direct_gpu", () => { TestClientModes(); return Task.CompletedTask; }),
+    ("Local script discovery recognizes, deduplicates and binds disabled entries", YomoriMcpServer.CheckLocalDiscoveryAsync),
     ("Daily MCP authorization, settings, pagination, task order and undo", YomoriMcpServer.CheckDailyAsync),
     ("Script MCP catalog, transfer, confirmation, save and undo", YomoriMcpServer.CheckAsync),
     ("Catalog projects resolve installed versions from supported release layouts", ScriptVersionChecks.Run),

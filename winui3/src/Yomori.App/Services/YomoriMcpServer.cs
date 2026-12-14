@@ -72,8 +72,8 @@ public sealed partial class YomoriMcpServer : IDisposable
             """{"type":"object","properties":{"channel_id":{"type":"string","minLength":1},"session_generation":{"type":"string","minLength":1},"action":{"type":"string","enum":["acquire","renew","close","key_down","key_up","mouse_down","mouse_up","move","wheel","stop"]},"window_binding":{"type":"string"},"frame_seq":{"type":"integer","minimum":1},"lease_id":{"type":"string"},"key":{"type":"string","maxLength":64},"scancode":{"type":"integer","minimum":1,"maximum":255},"extended":{"type":"boolean"},"button":{"type":"string","enum":["left","right","middle"]},"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"delta":{"type":"integer","minimum":-24,"maximum":24}},"required":["channel_id","session_generation","action"],"additionalProperties":false}""",
             readOnly: false, destructive: false, idempotent: false),
         Tool("yomori_scripts", "查询脚本目录、入口和进度",
-            "catalog 查项目，installed 查已识别入口和脚本任务，inspect 需 operationId。不会下载或运行。",
-            """{"type":"object","properties":{"action":{"type":"string","enum":["catalog","installed","inspect"]},"projectId":{"type":"string","minLength":1,"maxLength":256},"channelId":{"type":"string","minLength":1,"maxLength":256},"operationId":{"type":"string","minLength":1,"maxLength":256}},"required":["action"],"additionalProperties":false}""",
+            "catalog 查目录；installed 查登记入口；discover 扫描本机安装；inspect 查操作。不会启动程序。",
+            """{"type":"object","properties":{"action":{"type":"string","enum":["catalog","installed","discover","inspect"]},"projectId":{"type":"string","minLength":1,"maxLength":256},"channelId":{"type":"string","minLength":1,"maxLength":256},"operationId":{"type":"string","minLength":1,"maxLength":256}},"required":["action"],"additionalProperties":false}""",
             readOnly: true, destructive: false, idempotent: true),
         Tool("yomori_script_package", "下载或更新目录脚本",
             "download 需 projectId，update 另需受管 entryId。先预览，用户确认后原样重发并附 confirmation；cancel 仅传 operationId。安装器不自动执行。",
@@ -345,6 +345,9 @@ public sealed partial class YomoriMcpServer : IDisposable
         var windowV2 = tool == "yomori_window_screenshot" && hasArgs && a.ValueKind == JsonValueKind.Object && a.TryGetProperty("access", out _);
         if ((windowV2 || tool is "yomori_windows_list" or "yomori_window_pick") &&
             _access.TokenRequired && !_access.Authorized(http.Headers["Authorization"])) return Err("需要有效 Bearer 令牌");
+        if (tool == "yomori_scripts" && hasArgs && ReadString(a, "action") == "discover" &&
+            _access.TokenRequired && !_access.Authorized(http.Headers["Authorization"]))
+            return Err("扫描本机安装需要有效 Bearer 令牌。");
         var isReadOnly = tool is "yomori_scripts" or "yomori_status" or "yomori_screenshot" or "yomori_observe" or "yomori_windows_list"
             || tool == "yomori_window_screenshot" && (!windowV2 || a.GetProperty("access").ToString() == "observe")
             || (tool == "yomori_tasks" && (string.IsNullOrWhiteSpace(args.Action) || string.Equals(args.Action.Trim(), "list", StringComparison.OrdinalIgnoreCase)));
