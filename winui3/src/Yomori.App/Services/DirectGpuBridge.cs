@@ -304,7 +304,7 @@ public sealed class DirectGpuBridge : IDisposable
             FailureLog.Write("direct-gpu." + stage, fault, _client.DiagnosticChannelId);
             try { renderer?.RestoreRdpSurface(); }
             catch (Exception ex) { FailureLog.Write("direct-gpu.fault-restore-surface", ex, _client.DiagnosticChannelId); }
-            try { renderer?.ReleaseSharedTexture(); }
+            try { renderer?.ReleaseSharedTexture(DirectGpuReleaseReason.FatalCleanup); }
             catch (Exception ex) { FailureLog.Write("direct-gpu.fault-cleanup", ex, _client.DiagnosticChannelId); }
             try { _log?.Invoke($"[direct-gpu] 致命错误（未静默回退 RDP 或旧显存路径）：{reason}"); }
             catch (Exception ex) { FailureLog.Write("direct-gpu.fault-log-callback", ex, _client.DiagnosticChannelId); }
@@ -470,7 +470,7 @@ public sealed class DirectGpuBridge : IDisposable
             FailFatal(renderer, "presentation-disabled", "已禁用 Composition Swapchain 直呈（--direct-gpu-no-direct-presentation），且已禁止静默回退旧路径。");
             return;
         }
-        if (!renderer.TryCreateDirectPresentation(sharedName, sid, out var presentationError))
+        if (!renderer.TryCreateDirectPresentation(sharedName, sid, textureGeneration, out var presentationError))
         {
             lock (_gate) { _rpcInFlight = false; }
             var reason = $"创建 Composition Swapchain 直呈缓冲失败：{presentationError ?? "未知错误"}（渲染端={renderer.AdapterName} luid=0x{renderer.AdapterLuid:X16}）";
@@ -1055,7 +1055,7 @@ public sealed class DirectGpuBridge : IDisposable
         }
         if (recovery is not null)
             _log?.Invoke($"[direct-gpu] 连接关闭，已取消显存直传恢复（代理代际={recovery.Origin.Generation}，纹理代际={_gpuSharedGeneration}，尝试={recovery.Attempts}，耗时={Environment.TickCount64 - recovery.Started}ms，seq={recovery.OriginalSequence}）。");
-        renderer?.ReleaseSharedTexture();
+        renderer?.ReleaseSharedTexture(DirectGpuReleaseReason.BridgeStop);
         ctrl?.Dispose();
     }
 

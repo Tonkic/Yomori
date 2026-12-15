@@ -6,6 +6,11 @@ using System.Text;
 
 namespace Yomori.Services;
 
+internal enum DirectGpuReleaseReason
+{
+    Resize, Rebind, RendererDispose, BridgeStop, FatalCleanup, CreateFailed, ReplaceWithLegacyTexture,
+}
+
 /// <summary>Allowlisted, bounded diagnostics. Never write resource names, SIDs, paths or exceptions.</summary>
 internal static class DirectGpuTextureDiagnostics
 {
@@ -66,6 +71,29 @@ internal static class DirectGpuTextureDiagnostics
         if (!Enabled) return;
         Write(stage, slot, id, FormattableString.Invariant(
             $"hresult=0x{hr:X8} removed={(deviceReason.HasValue ? "0x" + deviceReason.Value.ToString("X8", CultureInfo.InvariantCulture) : "-")}"));
+    }
+
+    internal static void DuplicateResize(int slot, string id, long generation, uint width, uint height) =>
+        Write("duplicate-resize-ignored", slot, id, FormattableString.Invariant(
+            $"generation={generation} size={width}x{height}"));
+
+    internal static void Release(int slot, string id, DirectGpuReleaseReason reason, long generation,
+        bool firstFramePresented, uint oldWidth, uint oldHeight, uint nextWidth, uint nextHeight)
+    {
+        if (!Enabled) return;
+        var stage = reason switch
+        {
+            DirectGpuReleaseReason.Resize => "resize",
+            DirectGpuReleaseReason.Rebind => "rebind",
+            DirectGpuReleaseReason.RendererDispose => "renderer-dispose",
+            DirectGpuReleaseReason.BridgeStop => "bridge-stop",
+            DirectGpuReleaseReason.FatalCleanup => "fatal-cleanup",
+            DirectGpuReleaseReason.CreateFailed => "create-failed",
+            DirectGpuReleaseReason.ReplaceWithLegacyTexture => "replace-with-legacy-texture",
+            _ => "unknown",
+        };
+        Write("release-request", slot, id, FormattableString.Invariant(
+            $"release_reason={stage} generation={generation} first_frame_presented={(firstFramePresented ? 1 : 0)} old_size={oldWidth}x{oldHeight} new_size={nextWidth}x{nextHeight}"));
     }
 
     internal static void Descriptor(int slot, string id, uint width, uint height, long luid)

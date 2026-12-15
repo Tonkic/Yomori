@@ -27,14 +27,20 @@ internal sealed unsafe class DirectGpuPresentation : IDisposable
     private Slot? _current;
     private int _next;
     private bool _disposed;
+    private bool _firstFramePresented, _loggedDuplicateResize;
+    private readonly long _generation;
+    private readonly uint _width, _height;
     private readonly string? _diagnosticChannelId;
     public IntPtr Handle => _handle;
     public ID3D11Texture2D? CurrentTexture => _current?.Texture;
 
     public DirectGpuPresentation(ID3D11Device device, uint width, uint height, string name, string? sid,
-        string? diagnosticChannelId, long adapterLuid)
+        string? diagnosticChannelId, long adapterLuid, long generation)
     {
         _diagnosticChannelId = diagnosticChannelId;
+        _generation = generation;
+        _width = width;
+        _height = height;
         IntPtr factory = IntPtr.Zero;
         IntPtr descriptor = IntPtr.Zero;
         try
@@ -112,7 +118,7 @@ internal sealed unsafe class DirectGpuPresentation : IDisposable
         }
         catch
         {
-            Dispose();
+            Dispose(DirectGpuReleaseReason.CreateFailed, width, height);
             throw;
         }
         finally
@@ -163,6 +169,7 @@ internal sealed unsafe class DirectGpuPresentation : IDisposable
         Check(setBuffer(_surface, slot.Buffer), "set-buffer");
         var present = (delegate* unmanaged[Stdcall]<IntPtr, int>)Vtbl(_manager)[9];
         Check(present(_manager), "present");
+        _firstFramePresented = true;
         slot.Submitted = true;
         _current = slot;
         _ready = null;
@@ -246,10 +253,28 @@ internal sealed unsafe class DirectGpuPresentation : IDisposable
         catch (Exception) { return null; }
     }
 
-    public void Dispose()
+    internal void LogDuplicateResize()
+    {
+        if (_loggedDuplicateResize || !DirectGpuTextureDiagnostics.Enabled) return;
+        _loggedDuplicateResize = true;
+        for (int i = 0; i < _slots.Length; i++)
+            if (_slots[i].DiagnosticResource is { } id)
+                DirectGpuTextureDiagnostics.DuplicateResize(i, id, _generation, _width, _height);
+    }
+
+    public void Dispose() => Dispose(DirectGpuReleaseReason.RendererDispose, _width, _height);
+
+    internal void Dispose(DirectGpuReleaseReason reason, uint nextWidth, uint nextHeight)
     {
         if (_disposed) return;
         _disposed = true;
+        if (DirectGpuTextureDiagnostics.Enabled)
+        {
+            for (int i = 0; i < _slots.Length; i++)
+                if (_slots[i].Handle != IntPtr.Zero && _slots[i].DiagnosticResource is { } id)
+                    DirectGpuTextureDiagnostics.Release(i, id, reason, _generation, _firstFramePresented,
+                        _width, _height, nextWidth, nextHeight);
+        }
         Release(_surface, "release-surface");
         Release(_manager, "release-manager");
         Close(_lost, "close-lost-event");
