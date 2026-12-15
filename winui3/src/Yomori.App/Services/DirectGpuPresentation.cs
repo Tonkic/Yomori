@@ -102,10 +102,10 @@ internal sealed unsafe class DirectGpuPresentation : IDisposable
                         DirectGpuTextureDiagnostics.Slot("self-open-end", i, selfId, hr, ReadDeviceReason(device));
                     }
                 }
-                catch (Exception error)
+                catch (Exception slotError)
                 {
                     if (slot.DiagnosticResource is { } failureId)
-                        DirectGpuTextureDiagnostics.Slot(diagnosticStage, i, failureId, error.HResult, ReadDeviceReason(device));
+                        DirectGpuTextureDiagnostics.Slot(diagnosticStage, i, failureId, slotError.HResult, ReadDeviceReason(device));
                     throw;
                 }
             }
