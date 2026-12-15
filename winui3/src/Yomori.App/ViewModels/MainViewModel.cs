@@ -2728,7 +2728,8 @@ public sealed partial class MainViewModel : ObservableObject
     public async Task StartScopeAsync(string id)
     {
         if (ScriptTransferGate.BlocksStart) return;
-        if (ActiveRunForScope(id) is not null || (IsRunning && _runAbortRequested)) return;
+        if (ActiveRunForScope(id) is not null || (IsRunning && (_runAbortRequested ||
+            _sessions.Any(run => run.McpLaunchOnly && !run.CompletionReported)))) return;
         if (id.Length != 0 && !RdpSettings.Enabled) return;
 
         SaveConfig();
@@ -3084,9 +3085,9 @@ public sealed partial class MainViewModel : ObservableObject
         _runBatch = new RunBatch();
     }
 
-    private RdpChannelSession CreateRunSession(RdpChannel? channel, int total)
+    private RdpChannelSession CreateRunSession(RdpChannel? channel, int total, bool mcpLaunchOnly = false)
     {
-        var session = new RdpChannelSession(channel, GatewayFor(channel));
+        var session = new RdpChannelSession(channel, GatewayFor(channel)) { McpLaunchOnly = mcpLaunchOnly };
         session.SetEventLineLimit(Config.EventLineLimit);
         session.BeginLocal(total);
         return session;
@@ -8546,6 +8547,11 @@ public sealed partial class MainViewModel : ObservableObject
         var preConnected = false;
         if (!_agentSessions.IsOnline(channel))
         {
+            if (session.McpLaunchOnly)
+            {
+                await FinishStartupOnUiAsync(session, "通道代理已离线", commandId);
+                return;
+            }
             session.SetStatusText("正在连接通道…");
             MirrorSessionIfActive(session);
             AppendLog($"[通道：{tag}] 代理还没连上：先连接通道，最多等 {AgentOnlineTimeoutSeconds} 秒。");
@@ -8667,9 +8673,9 @@ public sealed partial class MainViewModel : ObservableObject
         {
             Id = commandId,
             Tasks = commandTasks,
-            ShutdownAfterDone = Config.ShutdownAfterDone,
+            ShutdownAfterDone = !session.McpLaunchOnly && Config.ShutdownAfterDone,
             ShutdownDelaySeconds = Config.ShutdownDelaySeconds,
-            EnableTimeoutScreenshot = Config.EnableTimeoutScreenshot,
+            EnableTimeoutScreenshot = !session.McpLaunchOnly && Config.EnableTimeoutScreenshot,
             EnableLogErrorScreenshot = logErrorScreenshot,
             EnableModelLogErrorScreenshot = modelLogErrorScreenshot,
             PreWaitDoneForOrder = preWaitOrder,
@@ -8688,7 +8694,7 @@ public sealed partial class MainViewModel : ObservableObject
             {
                 FailureLog.Write("dispatch.gateway-write-failed", correlation: commandId);
                 AppendLog($"[通道：{tag}] ✗ 指令下发失败：{gateway.LastError}");
-                _ = DialogHelper.ShowMessageAsync("下发失败",
+                if (!session.McpLaunchOnly) _ = DialogHelper.ShowMessageAsync("下发失败",
                     $"通道「{tag}」无法把指令送到代理（{gateway.CommandPath}）。\n\n" +
                     "请确认目标会话的代理在线；若改过密码，请重新保存凭据以刷新代理密钥。");
 
@@ -8728,6 +8734,11 @@ public sealed partial class MainViewModel : ObservableObject
             session.StopBeforeCommand = false;
             RequestScopeStop(session);
             MirrorSessionIfActive(session);
+            return;
+        }
+        if (session.McpLaunchOnly)
+        {
+            AppendChannelLog(session, $"代理已接受单任务启动指令 {command.Id}，不代表游戏窗口已就绪。");
             return;
         }
         session.SetStatusText("正在连接目标会话…");
@@ -9467,7 +9478,7 @@ public sealed partial class MainViewModel : ObservableObject
         });
 
         var finishMode = SessionFinishModes.Keep;
-        RunCompletionStep("dispatch.resolve-session-finish", commandId, () => finishMode = TaskTypeResolver.ResolveSessionFinish(
+        if (!session.McpLaunchOnly) RunCompletionStep("dispatch.resolve-session-finish", commandId, () => finishMode = TaskTypeResolver.ResolveSessionFinish(
             TaskScopePlanner.TasksForScope(Tasks, session.ChannelId).Where(t => t.Enabled)));
         RunCompletionStep("dispatch.log-channel-completion", commandId, () =>
             AppendChannelLog(session, $"远程执行结束：{summary}（会话处理方式：{SessionFinishModes.Label(finishMode)}）。"));
@@ -9574,7 +9585,7 @@ public sealed partial class MainViewModel : ObservableObject
         if (!batch.TryFinalize()) return;
 
         _runEndedAt = DateTimeOffset.Now;
-        var mayExit = Config.AutoExitAfterDone && !_runStoppedOrError;
+        var mayExit = !session.McpLaunchOnly && Config.AutoExitAfterDone && !_runStoppedOrError;
         RunCompletionStep("run.stop-polling", batch.Id, StopRdpPolling);
         RunCompletionStep("run.finalize-summary", batch.Id, () => FinalizeRunSummary(batch));
         RunCompletionStep("run.clear-rdp-busy", batch.Id, () => IsRdpBusy = false);

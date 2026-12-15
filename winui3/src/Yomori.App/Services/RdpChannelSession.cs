@@ -68,6 +68,8 @@ public sealed class RdpChannelTick
 /// </summary>
 public sealed class RdpChannelSession
 {
+    internal bool McpLaunchOnly { get; init; }
+    internal IDisposable? McpLaunchFileLock { get; set; }
     /// <summary>界面事件列表保留条数的默认值与范围，统一取自 <see cref="ExternalLogDefaults"/>。</summary>
     public const int MaxEventLines = ExternalLogDefaults.EventLineLimit;
     public const int MaxExternalLogLines = ExternalLogDefaults.EventLineLimit;
@@ -469,6 +471,9 @@ public sealed class RdpChannelSession
     {
         if (_completionReported) return;
         _completionReported = true;
+        var file = McpLaunchFileLock;
+        McpLaunchFileLock = null;
+        file?.Dispose();
         var commandId = CommandId;
         CommandId = null;
         ResetStopTracking();

@@ -289,6 +289,7 @@
                                         <ToolTip Content="启动外部程序，按完成判断等待结束" />
                                     </ToolTipService.ToolTip>
                                 </MenuFlyoutItem>
+                                <MenuFlyoutItem Text="管理 MCP 启动入口…" Click="OnManageMcpLaunchEntries" />
                                 <MenuFlyoutItem Text="等待时间" Click="OnAddWaitTaskClick">
                                     <ToolTipService.ToolTip>
                                         <ToolTip Content="等待指定时长后视为完成" />

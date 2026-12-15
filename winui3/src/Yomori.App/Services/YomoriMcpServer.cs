@@ -72,20 +72,20 @@ public sealed partial class YomoriMcpServer : IDisposable
             """{"type":"object","properties":{"channel_id":{"type":"string","minLength":1},"session_generation":{"type":"string","minLength":1},"action":{"type":"string","enum":["acquire","renew","close","key_down","key_up","mouse_down","mouse_up","move","wheel","stop"]},"window_binding":{"type":"string"},"frame_seq":{"type":"integer","minimum":1},"lease_id":{"type":"string"},"key":{"type":"string","maxLength":64},"scancode":{"type":"integer","minimum":1,"maximum":255},"extended":{"type":"boolean"},"button":{"type":"string","enum":["left","right","middle"]},"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"delta":{"type":"integer","minimum":-24,"maximum":24}},"required":["channel_id","session_generation","action"],"additionalProperties":false}""",
             readOnly: false, destructive: false, idempotent: false),
         Tool("yomori_scripts", "查询脚本目录、入口和进度",
-            "catalog 查项目，installed 查已识别入口和脚本任务，inspect 需 operationId。不会下载或运行。",
-            """{"type":"object","properties":{"action":{"type":"string","enum":["catalog","installed","inspect"]},"projectId":{"type":"string","minLength":1,"maxLength":256},"channelId":{"type":"string","minLength":1,"maxLength":256},"operationId":{"type":"string","minLength":1,"maxLength":256}},"required":["action"],"additionalProperties":false}""",
+            "catalog 查项目，installed 查已识别入口和任务；approved_local 按 channelId 查已批准入口（Bearer）；inspect 查进度。不会下载或运行。",
+            """{"type":"object","properties":{"action":{"type":"string","enum":["catalog","installed","inspect","approved_local"]},"projectId":{"type":"string","minLength":1,"maxLength":256},"channelId":{"type":"string","minLength":1,"maxLength":256},"operationId":{"type":"string","minLength":1,"maxLength":256}},"required":["action"],"additionalProperties":false}""",
             readOnly: true, destructive: false, idempotent: true),
         Tool("yomori_script_package", "下载或更新目录脚本",
             "download 需 projectId，update 另需受管 entryId。先预览，用户确认后原样重发并附 confirmation；cancel 仅传 operationId。安装器不自动执行。",
             """{"type":"object","properties":{"action":{"type":"string","enum":["download","update","cancel"]},"projectId":{"type":"string","minLength":1,"maxLength":256},"entryId":{"type":"string","minLength":1,"maxLength":256},"confirmation":{"type":"string","minLength":1,"maxLength":256},"operationId":{"type":"string","minLength":1,"maxLength":256}},"required":["action"],"additionalProperties":false}""",
             readOnly: false, destructive: true, idempotent: false, openWorld: true),
         Tool("yomori_script_task", "配置禁用的脚本任务",
-            "create/update 需 projectId、channelId、entryId，有预设时需 presetId；update 另需 taskRef。预览后经用户确认再附 confirmation 重发。不启用、不启动。",
-            """{"type":"object","properties":{"action":{"type":"string","enum":["create","update"]},"projectId":{"type":"string","minLength":1,"maxLength":256},"channelId":{"type":"string","minLength":1,"maxLength":256},"entryId":{"type":"string","minLength":1,"maxLength":256},"presetId":{"type":"string","minLength":1,"maxLength":256},"taskRef":{"type":"string","minLength":1,"maxLength":256},"confirmation":{"type":"string","minLength":1,"maxLength":256}},"required":["action"],"additionalProperties":false}""",
+            "create/update 需 projectId、channelId、entryId，有预设时需 presetId；update 另需 taskRef。create_local 只用 channelId、entryId（Bearer）。预览后确认再附 confirmation 重发；保存停用。",
+            """{"type":"object","properties":{"action":{"type":"string","enum":["create","update","create_local"]},"projectId":{"type":"string","minLength":1,"maxLength":256},"channelId":{"type":"string","minLength":1,"maxLength":256},"entryId":{"type":"string","minLength":1,"maxLength":256},"presetId":{"type":"string","minLength":1,"maxLength":256},"taskRef":{"type":"string","minLength":1,"maxLength":256},"confirmation":{"type":"string","minLength":1,"maxLength":256}},"required":["action"],"additionalProperties":false}""",
             readOnly: false, destructive: true, idempotent: false),
         Tool("yomori_tasks", "查询或控制日常任务队列",
-            "查看任务清单（list），启动（start）或停止（stop）日常队列，或按名称/序号启用与禁用单个任务（enable/disable）。",
-            """{"type":"object","properties":{"action":{"type":"string","enum":["list","start","stop","enable","disable"],"description":"默认 list 查看任务；start 启动队列；stop 停止队列；enable/disable 开关单个任务"},"channel":{"type":"string","description":"list 时可选按通道筛选"},"task":{"type":"string","description":"enable/disable 时的任务名称或 1 基序号"}},"additionalProperties":false}""",
+            "查看任务清单（list），启动（start）或停止（stop）日常队列，或按名称/序号启停用。run_one 只启动已批准的 channelId+taskRef，需 Bearer 和预览确认。",
+            """{"type":"object","properties":{"action":{"type":"string","enum":["list","start","stop","enable","disable","run_one"],"description":"默认 list 查看任务；start 启动队列；stop 停止队列；enable/disable 开关单个任务"},"channel":{"type":"string","description":"list 时可选按通道筛选"},"task":{"type":"string","description":"enable/disable 时的任务名称或 1 基序号"},"channelId":{"type":"string","minLength":1,"maxLength":256},"taskRef":{"type":"string","minLength":1,"maxLength":256},"confirmation":{"type":"string","minLength":1,"maxLength":256}},"additionalProperties":false}""",
             readOnly: false, destructive: false, idempotent: false),
         Tool("yomori_stop", "紧急停止输入与队列",
             "立即中断目标通道正在执行的按住/拖拽动作并释放全部鼠标与修饰键，可选同时停止日常任务队列。",
@@ -349,6 +349,15 @@ public sealed partial class YomoriMcpServer : IDisposable
                 return await StartFrameAsync(request.Channel, request.Exe, "window", request.Format, request.Access == "control", request.Luid, request).ConfigureAwait(false);
             }
             return await FramesAsync(a).ConfigureAwait(false);
+        }
+        if (hasArgs && a.TryGetProperty("action", out var localAction) &&
+            localAction.ValueKind == JsonValueKind.String &&
+            (tool, localAction.GetString()?.Trim().ToLowerInvariant()) is
+            ("yomori_tasks", "run_one") or ("yomori_scripts", "approved_local") or ("yomori_script_task", "create_local"))
+        {
+            if (!_access.TokenRequired || !_access.Authorized(http.Headers["Authorization"]))
+                return ScriptError("bearer_required", "本机启动和登记接口需要 Authorization: Bearer；不接受 URL 或旧版令牌头。");
+            return await LocalLaunchAsync(tool, a).ConfigureAwait(false);
         }
         var args = hasArgs && tool is not ("yomori_window_screenshot" or "yomori_window_input"
             or "yomori_window_activate" or "yomori_window_pick" or "yomori_windows_list"

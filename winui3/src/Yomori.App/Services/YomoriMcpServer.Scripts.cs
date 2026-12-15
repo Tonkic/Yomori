@@ -102,7 +102,7 @@ public sealed partial class YomoriMcpServer
         var refs = _vm.Tasks.Select((task, index) => (task, index))
             .Where(r => r.task.IsScriptTask && channels.Any(c => c.Id == r.task.ChannelId)
                 && (request.ChannelId is null || r.task.ChannelId == request.ChannelId))
-            .Select(r => new { r.task, id = ScriptSetup.Digest(new { r.index, r.task }) }).ToArray();
+            .Select(r => new { r.task, id = ScriptSetup.TaskReference(r.index, r.task) }).ToArray();
         var tasks = refs.Select(r => r.task).ToArray();
         var paths = _vm.Tasks.Where(t => t.IsScriptTask && t.ScriptProjectId is not null && channels.Any(c => c.Id == t.ChannelId))
             .ToLookup(t => t.ScriptProjectId!, t => t.ScriptPath);

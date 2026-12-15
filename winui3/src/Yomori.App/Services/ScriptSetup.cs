@@ -24,6 +24,9 @@ internal sealed record ScriptRequest(string Action, string? ProjectId, string? C
         var request = (tool, action) switch
         {
             ("yomori_scripts", "catalog") => new ScriptRequest(action, Read("projectId"), null, null, null, null, null, null),
+            ("yomori_scripts", "approved_local") => new ScriptRequest(action, null, Need("channelId"), null, null, null, null, null),
+            ("yomori_script_task", "create_local") => new ScriptRequest(action, null, Need("channelId"), null, Need("entryId"), null, Read("confirmation"), null),
+            ("yomori_tasks", "run_one") => new ScriptRequest(action, null, Need("channelId"), Need("taskRef"), null, null, Read("confirmation"), null),
             ("yomori_scripts", "installed") => new ScriptRequest(action, Read("projectId"), Read("channelId"), null, null, null, null, null),
             ("yomori_scripts", "inspect") or ("yomori_script_package", "cancel") =>
                 new ScriptRequest(action, null, null, null, null, null, null, Need("operationId")),
@@ -56,6 +59,8 @@ internal sealed class ScriptConfirmations
 internal static class ScriptSetup
 {
     internal static string Digest(object value) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value)));
+
+    internal static string TaskReference(int index, TaskConfig task) => Digest(new { index, task });
 
     internal static string EntryType(string path) => Path.GetExtension(path).ToLowerInvariant() switch
     {

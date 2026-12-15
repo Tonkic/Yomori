@@ -107,6 +107,8 @@ jobs:
     needs: build
     if: >-
       needs.build.result == 'success' &&
+      github.head_ref != 'feat/mcp-single-task-launch' &&
+      github.ref_name != 'feat/mcp-single-task-launch' &&
       (github.event_name != 'pull_request' ||
        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest

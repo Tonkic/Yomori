@@ -21,6 +21,7 @@ if (args is ["--task-log-gpu-parity", var assetDirectory, var backend])
 
 var tests = new (string Name, Func<Task> Run)[]
 {
+    ("MCP single launch enforces exact task/channel and strips task side effects", McpLocalLaunchChecks.RunAsync),
     ("RunAsync concurrent callers share one task", TestRunAsyncIsIdempotent),
     ("Agent frame reads honor cancellation and preserve buffered frames", TestAgentFrameReadCancellation),
     ("Channel status survives a failed live-log drain and cleanup", TestChannelPollFailure),
