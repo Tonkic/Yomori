@@ -224,6 +224,8 @@ namespace Yomori.Services
             }
 
             if (!TryBeginConnection()) return false;
+            _directGpuSession = info.DirectGpuGfx;
+            _decodePaused = false;
             var connection = _completion;
 
             var p = new YcnRdpParams
@@ -886,15 +888,7 @@ namespace Yomori.Services
         }
 
         /// <summary>
-        /// 诊断用：本会话解码是否被暂停（0/1）。
-        ///
-        /// 两个来源都会让原生层丢帧：本会话没有画面消费者（切走页面 / 摘掉画面，
-        /// 由 <see cref="AddFrameConsumer"/> / <see cref="RemoveFrameConsumer"/> 维护），
-        /// 或整个窗口不可见（进程级环境变量 YOMORI_DECODE_PAUSED）。
-        /// 这里合成成一个值，正好是原生层实际的判据。
-        ///
-        /// 暂停期间没有帧呈现，这一行本来就不会打；它主要用来确认「恢复后确实回到 0」，
-        /// 以及排查"以为暂停了其实没有"。
+        /// 诊断用：显存直传会话暂停状态或外部全局暂停标志。
         /// </summary>
         private string DecodePausedFlag()
         {
@@ -1162,13 +1156,11 @@ namespace Yomori.Services
         // ---------------- 画面消费者引用计数（不可见即停解码） ----------------
 
         /// <summary>
-        /// 当前挂着本会话画面的视图数。0 表示没有任何地方需要这些帧。
-        ///
-        /// <para>为什么按引用计数：同一会话会在页面、全屏窗口、弹出窗口之间交接。
-        /// 交接顺序不确定（新视图先挂上、旧视图后摘下，或反之），只有计数能避免
-        /// 中间那一瞬被误判成「没人看」而白停一次。</para>
+        /// 普通内嵌仅用于诊断；显存直传用计数处理多视图交接。
         /// </summary>
         private int _frameConsumers;
+
+        private volatile bool _directGpuSession;
 
         /// <summary>最近一次下发给原生层的暂停状态（诊断用）。</summary>
         private volatile bool _decodePaused;
@@ -1177,10 +1169,7 @@ namespace Yomori.Services
         public bool DecodePaused => _decodePaused;
 
         /// <summary>
-        /// 有一个视图开始使用本会话的画面。第一个消费者出现时恢复解码。
-        ///
-        /// <para>恢复由原生层在下一帧到达时请求全帧刷新 —— 暂停期间丢掉的 P 帧
-        /// 已经让参考链断裂，不刷新会花屏。</para>
+        /// 记录视图挂载，仅显存直传按消费者数量调整解码。
         /// </summary>
         public void AddFrameConsumer()
         {
@@ -1192,7 +1181,7 @@ namespace Yomori.Services
             ApplyDecodePause();
         }
 
-        /// <summary>一个视图不再使用本会话的画面。最后一个消费者离开时暂停解码。</summary>
+        /// <summary>普通内嵌即使没有视图也保持解码。</summary>
         public void RemoveFrameConsumer()
         {
             if (System.Threading.Interlocked.Decrement(ref _frameConsumers) != 0)
@@ -1213,6 +1202,7 @@ namespace Yomori.Services
         /// </summary>
         private void ApplyDecodePause()
         {
+            if (!_directGpuSession) return;
             var paused = System.Threading.Volatile.Read(ref _frameConsumers) == 0;
             var session = System.Threading.Volatile.Read(ref _session);
             if (session == 0)

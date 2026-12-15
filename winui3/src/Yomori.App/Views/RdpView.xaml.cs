@@ -50,11 +50,9 @@ namespace Yomori.Views
         /// 系统没法把专用工作集裁下去（实测：窗口正常时专用工作集约 730 MiB，
         /// 没人碰的时候能掉到 238 MiB）。停掉呈现后，页面自然变冷，裁剪才有意义。</para>
         ///
-        /// <para>会话与网络不受影响；<b>解码也一并暂停</b>：H.264 解码才是每帧 4–5 ms 的大头，
-        /// 只停呈现能省下的不到两成。不可见时整帧丢弃（见 SuspendAllForHiddenWindow）。</para>
+        /// <para>普通内嵌保持解码连续；隐藏时仅停止 UI 呈现，恢复时补画最新帧。</para>
         /// </summary>
         private static volatile bool s_windowOccluded;
-        private static int s_independentViews;
         private bool _independentWindow;
         private bool IsWindowOccluded => s_windowOccluded && !_independentWindow;
         private static int s_nextPreviewConsumerId;
@@ -64,19 +62,17 @@ namespace Yomori.Views
         /// <summary>本实例上次 tick 时是否被窗口可见性挡住；恢复后要补一帧。</summary>
         private bool _resumeNeedsFirstFrame;
 
-        /// <summary>主窗口隐藏/最小化：暂停所有画面的抓帧、呈现与解码。</summary>
+        /// <summary>主窗口隐藏时停止主窗口内的抓帧和呈现。</summary>
         public static void SuspendAllForHiddenWindow()
         {
             s_windowOccluded = true;
-            SetDecodePaused(s_independentViews == 0);
             s_windowOcclusionChanged?.Invoke();
         }
 
-        /// <summary>主窗口恢复可见：恢复解码并允许各画面继续呈现（下一拍自行补首帧）。</summary>
+        /// <summary>恢复呈现，下一拍补画最新帧。</summary>
         public static void ResumeAllForHiddenWindow()
         {
             s_windowOccluded = false;
-            SetDecodePaused(false);
             s_windowOcclusionChanged?.Invoke();
         }
 
@@ -84,23 +80,7 @@ namespace Yomori.Views
         {
             if (_independentWindow == value) return;
             _independentWindow = value;
-            s_independentViews += value ? 1 : -1;
-            if (s_windowOccluded) SetDecodePaused(s_independentViews == 0);
             SyncDirectPreviewConsumer();
-        }
-
-        /// <summary>
-        /// 把「不可见就停解码」交给原生层。
-        ///
-        /// <para>解码发生在 freerdp3.dll 内部，托管侧碰不到，只能经 ycn_rdp.dll 写进程环境
-        /// 变量转达。开关是**进程级**的，所以前提必须是「整个窗口都不可见」——这正是
-        /// Suspend/Resume 的语义。</para>
-        ///
-        /// <para>原生状态写入失败和版本不匹配记录到运行诊断。</para>
-        /// </summary>
-        private static void SetDecodePaused(bool paused)
-        {
-            RdpNativeInterop.SetGlobalDecodePaused(paused);
         }
 
         /// <summary>
@@ -365,13 +345,13 @@ namespace Yomori.Views
 
             _client = client;
             HookClient(_client);
-            // 挂上即恢复解码（若之前因「没人看」被暂停，原生层会在下一帧请求全帧刷新）。
+            // 普通内嵌始终解码；仅显存直传会因消费者变化调整 RDP 输出。
             var wasPaused = client.DecodePaused;
             _client.AddFrameConsumer();
             client.SurfaceLifecycle?.Invoke(true);
             if (wasPaused && !client.DecodePaused)
             {
-                DiagnosticLog?.Invoke("[embed] 已挂上画面：本通道恢复解码（首帧请求全帧刷新）");
+                DiagnosticLog?.Invoke("[embed] 显存直传画面已重新挂载");
             }
 
             _dispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
@@ -439,12 +419,12 @@ namespace Yomori.Views
                 oldClient.FrameArrived -= OnFrameArrived;
                 oldClient.DesktopResized -= OnDesktopResized;
                 oldClient.Disconnected -= OnClientDisconnected;
-                // 本视图不再消费画面。若这是最后一个消费者，原生层会把该会话的帧整帧丢弃。
+                // 更新消费者计数，普通内嵌保留解码参考链。
                 oldClient.RemoveFrameConsumer();
                 oldClient.SurfaceLifecycle?.Invoke(false);
                 if (oldClient.DecodePaused)
                 {
-                    DiagnosticLog?.Invoke("[embed] 已摘除画面：本通道无消费者，暂停解码（服务端仍推帧，带宽不变）");
+                    DiagnosticLog?.Invoke("[embed] 显存直传画面已摘除，暂停 RDP 解码");
                     (oldClient.DirectBridge as DirectGpuBridge)?.SetSuppressAllowed(true, "画面视图已摘除");
                 }
                 _client = null;
@@ -997,8 +977,8 @@ namespace Yomori.Views
             {
                 _occlusionLogged = occluded;
                 DiagnosticLog?.Invoke(occluded
-                    ? "[embed] 已暂停：窗口隐藏闸门生效，呈现与解码一并停止（服务端仍在推帧，带宽不变）"
-                    : "[embed] 已恢复：窗口隐藏闸门解除，恢复解码并请求一次全帧刷新");
+                    ? "[embed] 主窗口隐藏，暂停画面呈现"
+                    : "[embed] 主窗口恢复，补画最新帧");
                 SyncDirectSuppressPolicy(occluded ? "主控窗口隐藏" : "主控窗口恢复");
             }
 
