@@ -42,3 +42,20 @@
 - MCP 服务关闭或重启时应重新查询状态。主控不代替第三方首次登录或安装器授权，目录中的项目名和任务名只作显示，不是执行指令。
 
 离线验证：在仓库根执行 `dotnet run --project winui3/tests/RunnerMemoryChecks -c Release`。脚本组链接实际处理器、适配目录、下载源解析、解压与更新代码，使用临时目录、模拟发布源与主控，不启动真实第三方程序。
+
+## 单独启动官方启动器等本机程序
+
+1. 此功能只支持位于 Program Files 的 Yomori 安装版；不能从便携目录登记。请在**任务编排 → 对应副会话 → 添加 → 管理 MCP 启动入口**选择 Program Files 中已经安装、签名可验证的 EXE，再在主控确认。入口授权与副会话实际目标、文件路径和 SHA-256 关联，程序更新后重新批准。可在同一入口撤销，原任务保留。授权记录留在本机，不随任务配置导出。
+2. 新接口要求主控允许 MCP 控制，并配置一个本机 Bearer 令牌（主控进程环境变量 `YOMORI_MCP_TOKEN`）。新接口只接受 `Authorization: Bearer …`；不要在 URL、文档或日志写令牌。用 `approved_local` 查询不透明入口 ID。只读查询不启动程序。
+3. 如还没有任务，用 `create_local` 预览；用户确认后加 `confirmation` 重发。只保存停用任务，不启动、不接受命令行。已绑定同一文件的任务可直接使用，不重复添加。
+4. 先连接目标副会话并确认代理在线、队列空闲。用 `installed` 查对应通道的 `taskRef`，再请求 `run_one` 预览，得到用户确认后加 `confirmation` 重发。它只启动该项，且不改变原来的启用状态。启动后的流程不执行整队收尾、关机或退出主控。
+
+```jsonl
+{"name":"yomori_scripts","arguments":{"action":"approved_local","channelId":"<通道ID>"}}
+{"name":"yomori_script_task","arguments":{"action":"create_local","channelId":"<通道ID>","entryId":"<批准的入口ID>"}}
+{"name":"yomori_tasks","arguments":{"action":"run_one","channelId":"<通道ID>","taskRef":"<当前任务引用>"}}
+```
+
+`dispatched` 只表示代理接受了指令，不说明启动器或游戏已出窗。用窗口查询确认实际窗口再继续。未确认时先查窗口和运行状态，不直接重试。当前不支持任意路径、额外启动参数、带子任务的入口、跨主机或主桌面启动；需要登录、验证码或手动确认时交回用户。
+
+上述 C# 验证由 GitHub Actions 编译并运行；不在本地编译。
