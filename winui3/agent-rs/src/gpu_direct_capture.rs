@@ -534,14 +534,14 @@ impl Drop for DirectGpuControlBlock {
 }
 
 enum GpuCmd {
-    Rebind(String),
+    Rebind(String, bool),
     ResetWgc,
 }
 
 impl GpuCmd {
     fn kind(&self) -> i32 {
         match self {
-            Self::Rebind(_) => 1,
+            Self::Rebind(..) => 1,
             Self::ResetWgc => 2,
         }
     }
@@ -976,7 +976,7 @@ pub fn parse_start_payload(payload: &str) -> Result<(String, String), String> {
     Ok((ctrl.to_string(), tex.to_string()))
 }
 
-pub fn start_publisher(payload: String, target_fps: u32, log: Arc<AgentLog>, request_id: &str) -> Result<String, String> {
+pub fn start_publisher(payload: String, target_fps: u32, log: Arc<AgentLog>, request_id: &str, gpu_texture_diagnostics: bool) -> Result<String, String> {
     let (ctrl_name, initial_tex_name) = parse_start_payload(&payload).map_err(|error| {
         log.trace("agent_gpu_start_invalid_payload", request_id, 0, 0, 0);
         error
@@ -1063,6 +1063,7 @@ pub fn start_publisher(payload: String, target_fps: u32, log: Arc<AgentLog>, req
         let mut last_hb = Instant::now();
         let mut seen_wake_gen: u64 = 0;
         let mut current_tex_name = initial_tex_name;
+        let mut texture_diagnostics = gpu_texture_diagnostics;
         let mut recovery = 0;
         let mut export: Option<crate::wgc_capture::export::Export> = None;
 
@@ -1083,12 +1084,13 @@ pub fn start_publisher(payload: String, target_fps: u32, log: Arc<AgentLog>, req
             if let Some(RebindRequest { cmd, reply, id, started }) = request {
                 let trace = GpuCommandTrace { log: &log_bg, id: &id, kind: cmd.kind(), started };
                 let res = match cmd {
-                    GpuCmd::Rebind(new_name) if recovery != 0 => {
+                    GpuCmd::Rebind(new_name, diagnostics_enabled) if recovery != 0 => {
                         if current_tex_name == new_name {
                             trace.record("agent_gpu_command_worker_rejected", 1);
                             Err("恢复需要新一代共享纹理".to_string())
                         } else {
                             current_tex_name = new_name.clone();
+                            texture_diagnostics = diagnostics_enabled;
                             if let Ok(mut tn) = tex_name_bg.lock() { *tn = new_name; }
                             recovery = FLAG_GPU_RECOVERING;
                             gpu_shared_bg.store(false, Ordering::Relaxed);
@@ -1102,7 +1104,8 @@ pub fn start_publisher(payload: String, target_fps: u32, log: Arc<AgentLog>, req
                             Ok("已接收新的共享纹理，等待 WGC 重建".to_string())
                         }
                     }
-                    GpuCmd::Rebind(new_name) => {
+                    GpuCmd::Rebind(new_name, diagnostics_enabled) => {
+                        texture_diagnostics = diagnostics_enabled;
                         current_tex_name = new_name.clone();
                         if let Ok(mut tn) = tex_name_bg.lock() {
                             *tn = new_name.clone();
@@ -1121,7 +1124,7 @@ pub fn start_publisher(payload: String, target_fps: u32, log: Arc<AgentLog>, req
                             }
                         }
                         if let Some(capturer) = wgc.as_mut() {
-                            match capturer.attach_shared_texture(&new_name) {
+                            match capturer.attach_shared_texture(&new_name, texture_diagnostics) {
                                 Ok(msg) => {
                                     gpu_shared_bg.store(true, Ordering::Relaxed);
                                     fatal_bg.store(false, Ordering::Relaxed);
@@ -1262,7 +1265,7 @@ pub fn start_publisher(payload: String, target_fps: u32, log: Arc<AgentLog>, req
                             *an = inst.adapter_name().to_string();
                         }
                         adapter_luid_bg.store(inst.adapter_luid() as u64, Ordering::Relaxed);
-                        match inst.attach_shared_texture(&current_tex_name) {
+                        match inst.attach_shared_texture(&current_tex_name, texture_diagnostics) {
                             Ok(_) => {
                                 gpu_shared_bg.store(true, Ordering::Relaxed);
                                 fatal_bg.store(false, Ordering::Relaxed);
@@ -1539,9 +1542,9 @@ fn submit_gpu_cmd(rebind: &RebindChannel, wake: &(Mutex<u64>, Condvar), cmd: Gpu
     }
 }
 
-pub(crate) fn rebind_shared_texture(new_shared_tex_name: String, start_request: &str, log: &AgentLog, id: &str) -> Result<String, String> {
+pub(crate) fn rebind_shared_texture(new_shared_tex_name: String, start_request: &str, log: &AgentLog, id: &str, gpu_texture_diagnostics: bool) -> Result<String, String> {
     let trimmed = new_shared_tex_name.trim();
-    let cmd = GpuCmd::Rebind(trimmed.to_owned());
+    let cmd = GpuCmd::Rebind(trimmed.to_owned(), gpu_texture_diagnostics);
     let trace = GpuCommandTrace { log, id, kind: cmd.kind(), started: Instant::now() };
     if trimmed.is_empty() {
         trace.record("agent_gpu_command_invalid_texture", 0);
@@ -1835,7 +1838,7 @@ mod tests {
             let _held = wake.0.lock().unwrap();
             panic!("synthetic wake lock panic");
         }).is_err());
-        let cmd = GpuCmd::Rebind("private-texture-fixture".into());
+        let cmd = GpuCmd::Rebind("private-texture-fixture".into(), false);
         let trace = GpuCommandTrace { log: &log, id: &id, kind: cmd.kind(), started: Instant::now() };
         let result = submit_gpu_cmd(&rebind, &wake, cmd, Duration::ZERO, "synthetic timeout", &trace);
         assert_eq!(result.unwrap_err(), "synthetic timeout");

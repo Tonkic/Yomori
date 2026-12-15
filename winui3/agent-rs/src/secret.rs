@@ -136,7 +136,7 @@ const SHA_K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-fn sha256(data: &[u8]) -> [u8; 32] {
+pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     let mut h: [u32; 8] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
@@ -180,6 +180,32 @@ fn sha256(data: &[u8]) -> [u8; 32] {
         out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
     }
     out
+}
+
+pub(crate) fn lower_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes { let _ = write!(out, "{byte:02x}"); }
+    out
+}
+
+pub(crate) fn executable_sha256() -> Option<&'static str> {
+    use std::io::Read;
+    use std::sync::OnceLock;
+    const MAX_EXE_BYTES: u64 = 16 * 1024 * 1024;
+    static HASH: OnceLock<Option<String>> = OnceLock::new();
+    HASH.get_or_init(|| {
+        // Do not use a staged path, configuration, or command-line argument for identity.
+        let file = std::fs::File::open(std::env::current_exe().ok()?).ok()?;
+        let metadata = file.metadata().ok()?;
+        if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_EXE_BYTES {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_EXE_BYTES + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 != metadata.len() { return None; }
+        Some(lower_hex(&sha256(&bytes)))
+    }).as_deref()
 }
 
 fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {

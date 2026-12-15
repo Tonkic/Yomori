@@ -407,7 +407,7 @@ namespace Yomori.Services
                     stage = "direct-release-old-presentation";
                     ReleaseSharedTextureLocked();
                     stage = "direct-create-presentation";
-                    _directPresentation = new DirectGpuPresentation(_device, _remoteWidth, _remoteHeight, name, sid, _diagnosticChannelId);
+                    _directPresentation = new DirectGpuPresentation(_device, _remoteWidth, _remoteHeight, name, sid, _diagnosticChannelId, AdapterLuid);
                     error = null;
                     return true;
                 }

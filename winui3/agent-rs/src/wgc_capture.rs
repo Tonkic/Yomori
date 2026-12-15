@@ -8,6 +8,7 @@
 //      - 高动态 3D 游戏：DWM 在 GPU 侧直接出帧，省去 GDI BitBlt 的 CPU 合成回读开销。
 //   3. 全部 COM/WinRT IID 与 vtable 索引均已对照 Windows 10.0.26100.0 SDK 头文件核实。
 
+use crate::gpu_texture_diag::SlotLog;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -29,6 +30,7 @@ const D3D11_SDK_VERSION: u32 = 7;
 const DIRECTX_PIXEL_FORMAT_B8G8R8A8_UNORM: i32 = 87;
 const DXGI_SHARED_RESOURCE_READ: u32 = 0x8000_0000;
 const DXGI_SHARED_RESOURCE_WRITE: u32 = 1;
+const SHARED_TEXTURE_ACCESS: u32 = DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE;
 const WAIT_TIMEOUT_HR: i32 = 0x0000_0102;
 const WAIT_FAILED: u32 = u32::MAX;
 
@@ -537,6 +539,9 @@ struct PresentationSlot {
     texture: *mut c_void,
     writable: isize,
     ready: isize,
+    diagnostic: Option<SlotLog>,
+    published: bool,
+    publish_failure_reported: bool,
 }
 
 struct PresentationSlots {
@@ -552,6 +557,11 @@ impl Drop for PresentationSlots {
             com_release(self.completion);
             for slot in &self.slots {
                 com_release(slot.texture);
+                if !slot.texture.is_null() {
+                    if let Some(log) = &slot.diagnostic {
+                        log.record("release-end", format_args!("result=released"));
+                    }
+                }
                 for (handle, stage) in [(slot.writable, "close_writable_event"), (slot.ready, "close_ready_event")] {
                     if handle != 0 && CloseHandle(handle) == 0 {
                         (self.report)(stage, WgcNativeCode::Win32(GetLastError()));
@@ -573,15 +583,20 @@ impl PresentationSlots {
                 258 => {}
                 WAIT_FAILED => {
                     let code = unsafe { GetLastError() };
+                    self.slots[index].report_publish_issue(format_args!("result=wait-failed win32={code}"));
                     (self.report)("wait_writable_event", WgcNativeCode::Win32(code));
                     return Err(format!("WaitForSingleObject(writable): {code}"));
                 }
-                _ => return Err(format!("WaitForSingleObject(writable): unexpected wait result {result}")),
+                _ => {
+                    self.slots[index].report_publish_issue(format_args!("result=wait-unexpected wait=0x{result:08X}"));
+                    return Err(format!("WaitForSingleObject(writable): unexpected wait result {result}"));
+                }
             }
         }
         let Some(index) = selected else { return Ok(WgcCaptureStatus::NoNewFrame) };
-        let slot = &self.slots[index];
         self.next = (index + 1) % self.slots.len();
+        let completion_query = self.completion;
+        let slot = &mut self.slots[index];
         unsafe {
             let copy: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void) =
                 std::mem::transmute(*com_vtbl(context).add(47));
@@ -593,19 +608,48 @@ impl PresentationSlots {
                 std::mem::transmute(*com_vtbl(context).add(111));
             copy(context, slot.texture, frame);
             if !cache.is_null() { copy(context, cache, frame); }
-            end(context, self.completion);
+            end(context, completion_query);
             flush(context);
+            let mut get_data_hr = S_OK;
             let completion = wait_for_shared_write(std::time::Duration::from_millis(150), || {
-                get_data(context, self.completion, std::ptr::null_mut(), 0, 1)
-            })?;
+                get_data_hr = get_data(context, completion_query, std::ptr::null_mut(), 0, 1);
+                get_data_hr
+            });
+            match &completion {
+                Ok(WgcCaptureStatus::FramePublished(_)) => {}
+                Ok(WgcCaptureStatus::DeviceLost(hr)) =>
+                    slot.report_publish_issue(format_args!("result=gpu-device-lost hresult=0x{hr:08X}")),
+                Ok(WgcCaptureStatus::SharedWriteTimedOut) =>
+                    slot.report_publish_issue(format_args!("result=gpu-write-timeout get_data_hr=0x{:08X}", get_data_hr as u32)),
+                Err(_) => slot.report_publish_issue(format_args!("result=gpu-write-failed hresult=0x{:08X}", get_data_hr as u32)),
+                _ => {}
+            }
+            let completion = completion?;
             if !matches!(&completion, WgcCaptureStatus::FramePublished(_)) { return Ok(completion); }
             if SetEvent(slot.ready) == 0 {
                 let code = GetLastError();
+                slot.report_publish_issue(format_args!("result=signal-failed win32={code}"));
                 (self.report)("signal_ready_event", WgcNativeCode::Win32(code));
                 return Err(format!("SetEvent(ready): {code}"));
             }
         }
+        if !slot.published {
+            slot.published = true;
+            if let Some(log) = &slot.diagnostic {
+                log.record("frame-publish", format_args!("result=ready-signaled"));
+            }
+        }
         Ok(WgcCaptureStatus::FramePublished(1))
+    }
+}
+
+impl PresentationSlot {
+    fn report_publish_issue(&mut self, details: std::fmt::Arguments<'_>) {
+        if self.publish_failure_reported { return; }
+        self.publish_failure_reported = true;
+        if let Some(log) = &self.diagnostic {
+            log.record("frame-publish", details);
+        }
     }
 }
 
@@ -641,6 +685,10 @@ pub struct WgcCapturer {
     pool_size: SizeInt32,
     adapter_name: String,
     adapter_luid: i64,
+    requested_adapter_luid: Option<i64>,
+    driver_type: u32,
+    feature_level: u32,
+    device_create_hr: i32,
     presentation_slots: Option<PresentationSlots>,
     destination: export::Destination,
     shared_tex: *mut c_void,
@@ -789,10 +837,11 @@ impl WgcCapturer {
             Some(luid) => open_adapter(luid)?,
             None => std::ptr::null_mut(),
         };
+        let mut driver_type = if adapter.is_null() { D3D_DRIVER_TYPE_HARDWARE } else { 0 };
         let mut hr_d3d = unsafe {
             D3D11CreateDevice(
                 adapter,
-                if adapter.is_null() { D3D_DRIVER_TYPE_HARDWARE } else { 0 },
+                driver_type,
                 0,
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                 std::ptr::null(),
@@ -812,10 +861,11 @@ impl WgcCapturer {
             }
             context = std::ptr::null_mut();
             device = std::ptr::null_mut();
+            driver_type = D3D_DRIVER_TYPE_WARP;
             hr_d3d = unsafe {
                 D3D11CreateDevice(
                     std::ptr::null_mut(),
-                    D3D_DRIVER_TYPE_WARP,
+                    driver_type,
                     0,
                     D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                     std::ptr::null(),
@@ -1057,6 +1107,10 @@ impl WgcCapturer {
             pool_size: size,
             adapter_name,
             adapter_luid,
+            requested_adapter_luid: preferred_luid,
+            driver_type,
+            feature_level: fl,
+            device_create_hr: hr_d3d,
             presentation_slots: None,
             destination: export::Destination::default(),
             shared_tex: std::ptr::null_mut(),
@@ -1106,17 +1160,17 @@ impl WgcCapturer {
     }
 
     /// 尝试打开主控创建的跨会话命名 NT 共享纹理（Global\YomoriGpu_*），用于 GPU 零 CPU 拷贝直传。
-    pub fn attach_shared_texture(&mut self, global_name: &str) -> Result<String, String> {
+    pub fn attach_shared_texture(&mut self, global_name: &str, texture_diagnostics: bool) -> Result<String, String> {
         self.detach_shared_texture();
         if let Some(name) = global_name.strip_prefix("present:") {
             let (_, name) = name.split_once(':').ok_or("缺少直呈纹理名")?;
-            return self.attach_presentation_slots(name);
+            return self.attach_presentation_slots(name, texture_diagnostics);
         }
         let trimmed = global_name.trim();
         if trimmed.is_empty() {
             return Err("共享纹理名为空".to_string());
         }
-        let tex = self.open_shared_texture(trimmed)?;
+        let tex = self.open_shared_texture(trimmed, None)?;
         let mutex = match unsafe { com_qi(tex, &IID_IDXGIKEYEDMUTEX) } {
             Ok(m) => m,
             Err(hr) => {
@@ -1137,7 +1191,7 @@ impl WgcCapturer {
         ))
     }
 
-    fn attach_presentation_slots(&mut self, name: &str) -> Result<String, String> {
+    fn attach_presentation_slots(&mut self, name: &str, texture_diagnostics: bool) -> Result<String, String> {
         let mut buffers = PresentationSlots {
             slots: Default::default(),
             completion: std::ptr::null_mut(),
@@ -1152,7 +1206,9 @@ impl WgcCapturer {
             if hr < 0 { return Err(format!("D3D11 CreateQuery: 0x{:08X}", hr as u32)); }
         }
         for (i, slot) in buffers.slots.iter_mut().enumerate() {
-            slot.texture = self.open_shared_texture(&format!("{name}_{i}"))?;
+            let resource_name = format!("{name}_{i}");
+            slot.diagnostic = texture_diagnostics.then(|| SlotLog::new(&resource_name, i));
+            slot.texture = self.open_shared_texture(&resource_name, slot.diagnostic.as_ref())?;
             slot.writable = open_presentation_event(&format!("{name}_write{i}"), 0x0010_0000, "open_writable_event", &self.report)?;
             slot.ready = open_presentation_event(&format!("{name}_ready{i}"), 0x0002, "open_ready_event", &self.report)?;
         }
@@ -1168,9 +1224,21 @@ impl WgcCapturer {
         Ok(format!("已挂载直呈双缓冲 {name} ({}x{})", desc.width, desc.height))
     }
 
-    fn open_shared_texture(&self, trimmed: &str) -> Result<*mut c_void, String> {
-        let dev1 = unsafe { com_qi(self.device, &IID_ID3D11DEVICE1) }
-            .map_err(|hr| self.native_error("shared_query_device1", hr, "QI ID3D11Device1 失败"))?;
+    fn open_shared_texture(&self, trimmed: &str, diagnostic: Option<&SlotLog>) -> Result<*mut c_void, String> {
+        if let Some(log) = diagnostic {
+            let requested = self.requested_adapter_luid.map_or_else(|| "unknown".to_owned(),
+                |luid| format!("0x{:016X}", luid as u64));
+            log.record("open-start", format_args!(
+                "adapter_luid=0x{:016X} requested_luid={requested} driver_type={} device_flags=0x{:X} feature_level=0x{:X} feature_levels=default sdk_version={} device_hr=0x{:08X} access=0x{SHARED_TEXTURE_ACCESS:08X}",
+                self.adapter_luid as u64, self.driver_type, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                self.feature_level, D3D11_SDK_VERSION, self.device_create_hr as u32));
+        }
+        let dev1 = unsafe { com_qi(self.device, &IID_ID3D11DEVICE1) }.map_err(|hr| {
+            if let Some(log) = diagnostic {
+                log.record("open-end", format_args!("result=device1-unavailable call=query-device1 hresult=0x{:08X}", hr as u32));
+            }
+            self.native_error("shared_query_device1", hr, "QI ID3D11Device1 失败")
+        })?;
         let wide: Vec<u16> = trimmed.encode_utf16().chain(std::iter::once(0)).collect();
         let mut tex: *mut c_void = std::ptr::null_mut();
         let hr_open = unsafe {
@@ -1184,12 +1252,25 @@ impl WgcCapturer {
             open_by_name(
                 dev1,
                 wide.as_ptr(),
-                DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE,
+                SHARED_TEXTURE_ACCESS,
                 &IID_ID3D11TEXTURE2D,
                 &mut tex,
             )
         };
         unsafe { com_release(dev1) };
+        if let Some(log) = diagnostic {
+            if hr_open >= 0 && !tex.is_null() {
+                let desc = unsafe { texture_desc(tex) };
+                log.record("open-end", format_args!(
+                    "result=opened call=open-by-name hresult=0x{:08X} width={} height={} mip_levels={} array_size={} format={} sample_count={} sample_quality={} usage={} bind=0x{:X} cpu_access=0x{:X} misc=0x{:X}",
+                    hr_open as u32, desc.width, desc.height, desc.mip_levels, desc.array_size, desc.format,
+                    desc.sample_desc.count, desc.sample_desc.quality, desc.usage,
+                    desc.bind_flags, desc.cpu_access_flags, desc.misc_flags));
+            } else {
+                let result = if hr_open < 0 { "failed" } else { "null-resource" };
+                log.record("open-end", format_args!("result={result} call=open-by-name hresult=0x{:08X}", hr_open as u32));
+            }
+        }
         if hr_open < 0 || tex.is_null() {
             (self.report)("shared_open_texture", WgcNativeCode::HResult(hr_open));
             return Err(format!(

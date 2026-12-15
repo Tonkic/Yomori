@@ -495,6 +495,7 @@ public sealed class DirectGpuBridge : IDisposable
             Width = width,
             Height = height,
             HoldMs = needStart ? _targetFps : 0,
+            GpuTextureDiagnostics = DirectGpuTextureDiagnostics.Enabled,
         };
         if (needStart)
         {
@@ -517,10 +518,14 @@ public sealed class DirectGpuBridge : IDisposable
             {
                 if (_disposed != 0 || _fatal || _gpuSharedGeneration != textureGeneration) return;
             }
+            var identity = call.GpuTextureDiagnostics ? server.GetAgentIdentity(generation) : null;
+            DirectGpuTextureDiagnostics.Publish(sharedName, textureGeneration, rebind: !needStart);
             var reply = await server.CallMcpAsync(generation, call, TimeSpan.FromSeconds(needStart ? 5 : 4),
                 CancellationToken.None, () => Volatile.Read(ref _disposed) == 0 && !_fatal &&
                     Interlocked.Read(ref _gpuSharedGeneration) == textureGeneration &&
                     (recovery is null || ReferenceEquals(Volatile.Read(ref _recovery), recovery))).ConfigureAwait(false);
+            if (call.GpuTextureDiagnostics)
+                DirectGpuTextureDiagnostics.Identity(textureGeneration, identity?.Hash, identity?.Pid ?? 0, identity?.Session ?? -1);
             lock (_gate)
             {
                 if (_disposed != 0 || _fatal || _gpuSharedGeneration != textureGeneration) return;

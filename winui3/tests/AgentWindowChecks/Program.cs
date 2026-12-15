@@ -60,6 +60,14 @@ var timingProbe = new McpCallFrame { Op = "gpu_read" };
 Require(!AgentProtocol.Serialize(timingProbe).Contains("frameTiming"), "Unexpected timing by default");
 timingProbe.FrameTiming = true;
 Require(AgentProtocol.Deserialize(AgentProtocol.Serialize(timingProbe)) is McpCallFrame { FrameTiming: true }, "Timing flag");
+var textureProbe = new McpCallFrame { Op = "gpu_direct_start" };
+Require(!AgentProtocol.Serialize(textureProbe).Contains("gpuTextureDiagnostics", StringComparison.Ordinal), "Diagnostic flag off");
+textureProbe.GpuTextureDiagnostics = true;
+Require(AgentProtocol.Deserialize(AgentProtocol.Serialize(textureProbe)) is McpCallFrame { GpuTextureDiagnostics: true },
+    "Opt-in GPU texture diagnostic wire flag");
+var reportedHash = new string('a', 64);
+Require(AgentProtocol.Deserialize(AgentProtocol.Serialize(new HelloFrame { AgentExecutableSha256 = reportedHash }))
+    is HelloFrame { AgentExecutableSha256: var reboundHash } && reboundHash == reportedHash, "Agent executable SHA wire field");
 var measured = new McpReplyFrame { FrameTimingUs = [1, 2, 3, 4, null] };
 Require(AgentProtocol.Deserialize(AgentProtocol.Serialize(measured)) is McpReplyFrame { FrameTimingUs: [1, 2, 3, 4, null] }, "Timing reply");
 Require(!AgentProtocol.Serialize(new McpReplyFrame()).Contains("frameTiming"), "Unexpected reply timing");

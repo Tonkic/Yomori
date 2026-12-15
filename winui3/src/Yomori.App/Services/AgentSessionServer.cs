@@ -73,6 +73,12 @@ public sealed partial class AgentSessionServer : IDisposable
     }
 
     public string? AgentVersion => _session?.Version;
+    internal (string? Hash, int Pid, int Session)? GetAgentIdentity(string generation)
+    {
+        var session = _session;
+        return session is not null && session.Generation == generation
+            ? (session.ExecutableSha256, session.Pid, session.WindowsSession) : null;
+    }
     public string? Integrity => _session?.Integrity;
     public string? Implementation => _session?.Implementation;
     public StatusFrame? LastStatus => _session?.LastStatus;
@@ -888,6 +894,9 @@ public sealed partial class AgentSessionServer : IDisposable
             Reader = reader;
             _writer = writer;
             Version = hello.AgentVersion;
+            var hash = hello.AgentExecutableSha256;
+            ExecutableSha256 = hash is { Length: 64 } && Array.TrueForAll(hash.ToCharArray(), Uri.IsHexDigit)
+                ? hash.ToLowerInvariant() : null;
             Implementation = hello.Impl;
             Integrity = hello.Integrity;
             Pid = hello.Pid;
@@ -912,6 +921,7 @@ public sealed partial class AgentSessionServer : IDisposable
         public AgentFrameReader Reader { get; }
         public ConcurrentDictionary<string, TaskCompletionSource<McpReplyFrame>> PendingMcp { get; } = new(StringComparer.Ordinal);
         public string Version { get; }
+        public string? ExecutableSha256 { get; }
         public string Implementation { get; }
         public string Integrity { get; }
         public int Pid { get; }

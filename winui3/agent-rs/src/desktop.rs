@@ -132,6 +132,12 @@ pub struct CallParams {
 }
 
 pub fn execute(call: CallParams, abort: &AtomicBool, log: &Arc<AgentLog>) -> Frame {
+    execute_with_texture_diagnostics(call, abort, log, false)
+}
+
+pub(crate) fn execute_with_texture_diagnostics(
+    call: CallParams, abort: &AtomicBool, log: &Arc<AgentLog>, gpu_texture_diagnostics: bool,
+) -> Frame {
     let op = call.op.trim().to_ascii_lowercase();
     let diagnostics = DesktopCallLog { log, id: &call.id, started: Instant::now() };
     ensure_dpi_aware(&diagnostics);
@@ -162,7 +168,7 @@ pub fn execute(call: CallParams, abort: &AtomicBool, log: &Arc<AgentLog>) -> Fra
     match op.as_str() {
         "gpu_direct_start" => {
             let fps = if call.hold_ms > 0 { call.hold_ms as u32 } else { 60 };
-            match crate::gpu_direct_capture::start_publisher(call.text, fps, Arc::clone(log), &call.id) {
+            match crate::gpu_direct_capture::start_publisher(call.text, fps, Arc::clone(log), &call.id, gpu_texture_diagnostics) {
                 Ok(msg) => Frame::McpReply {
                     id: call.id, ok: true, error: String::new(), width: call.width, height: call.height,
                     source_width: 0, source_height: 0, frame_seq: 0, captured_at_ms: now_ms(), data: msg,
@@ -175,7 +181,7 @@ pub fn execute(call: CallParams, abort: &AtomicBool, log: &Arc<AgentLog>) -> Fra
                 }
             }
         }
-        "gpu_direct_rebind" => match crate::gpu_direct_capture::rebind_shared_texture(call.text, &call.key, log, &call.id) {
+        "gpu_direct_rebind" => match crate::gpu_direct_capture::rebind_shared_texture(call.text, &call.key, log, &call.id, gpu_texture_diagnostics) {
             Ok(msg) => Frame::McpReply {
                 id: call.id, ok: true, error: String::new(), width: call.width, height: call.height,
                 source_width: 0, source_height: 0, frame_seq: 0, captured_at_ms: now_ms(), data: msg,

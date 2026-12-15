@@ -199,6 +199,8 @@ impl SessionOutput {
 }
 
 pub fn run(config: SessionConfig, log: AgentLog) -> ! {
+    // Hash the active image before opening transport, not during the handshake deadline.
+    let _ = secret::executable_sha256();
     let log = Arc::new(log);
     let shared = Arc::new(Shared {
         stats: StatsRecorder::new(&config.user, Arc::clone(&log)),
@@ -302,6 +304,7 @@ fn once(config: &SessionConfig, shared: &Arc<Shared>) -> Result<String, String> 
     tx.send(Frame::Hello {
         id: String::new(),
         agent_version: config.version.to_string(),
+        agent_executable_sha256: secret::executable_sha256().map(str::to_owned),
         implementation: "rust".to_string(),
         user: config.user.clone(),
         session_id: current_session_id(&shared.log),
@@ -362,7 +365,7 @@ fn once(config: &SessionConfig, shared: &Arc<Shared>) -> Result<String, String> 
             loop {
                 let work = mcp_rx.recv_timeout(Duration::from_secs(1));
                 windows.expire_capture();
-                let McpWork { call, process_exe, window_input, queued, timing_start } = match work {
+                let McpWork { call, process_exe, window_input, queued, timing_start, gpu_texture_diagnostics } = match work {
                     Ok(work) => work,
                     Err(mpsc::RecvTimeoutError::Timeout) => continue,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -512,7 +515,7 @@ fn once(config: &SessionConfig, shared: &Arc<Shared>) -> Result<String, String> 
                         if is_input && owner.window_input.lock().unwrap().blocks_legacy() {
                             desktop::fail_reply(&call.id, "该会话的窗口输入被租约占用或尚未确认释放")
                         } else {
-                            desktop::execute(call, &abort_mcp, &owner.log)
+                            desktop::execute_with_texture_diagnostics(call, &abort_mcp, &owner.log, gpu_texture_diagnostics)
                         }
                     }
                 };
@@ -692,6 +695,7 @@ struct McpWork {
     window_input: Option<WindowInput>,
     queued: Option<(u64, Instant)>,
     timing_start: Option<Instant>,
+    gpu_texture_diagnostics: bool,
 }
 
 fn send_frame(tx: &Sender<Frame>, frame: Frame, stage: &str) -> Result<(), String> {
@@ -796,7 +800,7 @@ fn read_loop<R: std::io::Read>(
             Frame::McpCall {
                 id, op, x, y, end_x, end_y, width, height, max_width,
                 delta, scancode, extended, hold_ms, button, key, text,
-                process_exe, window_input, frame_timing,
+                process_exe, window_input, frame_timing, gpu_texture_diagnostics,
             } => {
                 let normalized = op.trim().to_ascii_lowercase();
                 let requires_window = matches!(normalized.as_str(), "windows_list" | "window_v2_action" | "gpu_v2_info" | "gpu_v2_read" | "gpu_v2_png" | "window_activate" | "gpu_window_info" | "gpu_window_read");
@@ -826,7 +830,7 @@ fn read_loop<R: std::io::Read>(
                     mcp_tx.send(McpWork { call: CallParams {
                         id, op, x, y, end_x, end_y, width, height, max_width,
                         delta, scancode, extended, hold_ms, button, key, text,
-                    }, process_exe, window_input, queued, timing_start: frame_timing.then(Instant::now) }).map_err(|err| {
+                    }, process_exe, window_input, queued, timing_start: frame_timing.then(Instant::now), gpu_texture_diagnostics }).map_err(|err| {
                         shared.log.trace("agent_mcp_request_queue_failed", &err.0.call.id, 0, 0, 0);
                         "投递桌面操作失败：工作线程已退出"
                     })?;
