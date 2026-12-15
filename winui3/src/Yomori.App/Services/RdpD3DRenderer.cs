@@ -377,7 +377,7 @@ namespace Yomori.Services
             }
         }
 
-        internal unsafe bool TryCreateDirectPresentation(string name, string? sid, out string? error)
+        internal unsafe bool TryCreateDirectPresentation(string name, string? sid, long generation, out string? error)
         {
             lock (_gate)
             {
@@ -405,9 +405,9 @@ namespace Yomori.Services
                     }
                     finally { Marshal.Release(native); }
                     stage = "direct-release-old-presentation";
-                    ReleaseSharedTextureLocked();
+                    ReleaseSharedTextureLocked(DirectGpuReleaseReason.Rebind);
                     stage = "direct-create-presentation";
-                    _directPresentation = new DirectGpuPresentation(_device, _remoteWidth, _remoteHeight, name, sid, _diagnosticChannelId);
+                    _directPresentation = new DirectGpuPresentation(_device, _remoteWidth, _remoteHeight, name, sid, _diagnosticChannelId, AdapterLuid, generation);
                     error = null;
                     return true;
                 }
@@ -601,7 +601,7 @@ namespace Yomori.Services
                 return true;
             }
 
-            ReleaseSharedTextureLocked();
+            ReleaseSharedTextureLocked(DirectGpuReleaseReason.ReplaceWithLegacyTexture);
 
             IntPtr sd = IntPtr.Zero;
             ID3D11Texture2D? tex = null;
@@ -687,17 +687,18 @@ namespace Yomori.Services
         }
 
         /// <summary>释放跨会话共享纹理（断开连接或分辨率变更时调用，确保零显存残留）。</summary>
-        public void ReleaseSharedTexture()
+        internal void ReleaseSharedTexture(DirectGpuReleaseReason reason)
         {
             lock (_gate)
             {
-                ReleaseSharedTextureLocked();
+                ReleaseSharedTextureLocked(reason);
             }
         }
 
-        private void ReleaseSharedTextureLocked()
+        private void ReleaseSharedTextureLocked(DirectGpuReleaseReason reason, uint? nextWidth = null, uint? nextHeight = null)
         {
-            DisposeResource(_directPresentation, "direct-release-presentation");
+            try { _directPresentation?.Dispose(reason, nextWidth ?? _remoteWidth, nextHeight ?? _remoteHeight); }
+            catch (Exception error) { ReportFailure("direct-release-presentation", error: error); }
             _directPresentation = null;
             _directSurfaceBound = false;
             _boundDirectSurfaceHandle = IntPtr.Zero;
@@ -1141,8 +1142,10 @@ namespace Yomori.Services
 
         private bool ResizeRemoteLocked(uint width, uint height)
         {
-            if (!Initialized || (_backBuffer is not null && _remoteWidth == width && _remoteHeight == height))
+            if (RdpResizePolicy.IsNoOp(Initialized, _swapChain is not null, _backBuffer is not null,
+                _remoteWidth, _remoteHeight, width, height))
             {
+                if (_swapChain is null) _directPresentation?.LogDuplicateResize();
                 return true;
             }
             var stage = "resize-restore-surface";
@@ -1152,7 +1155,7 @@ namespace Yomori.Services
                 stage = "resize-release-old-resources";
                 _backBuffer?.Dispose();
                 _backBuffer = null;
-                ReleaseSharedTextureLocked();
+                ReleaseSharedTextureLocked(DirectGpuReleaseReason.Resize, width, height);
                 _staging?.Dispose();
                 _staging = null;
                 TrackStagingBytes();
@@ -1447,7 +1450,7 @@ namespace Yomori.Services
                     _panelPtr = IntPtr.Zero;
                     _panel = null;
                 }
-                ReleaseSharedTextureLocked();
+                ReleaseSharedTextureLocked(DirectGpuReleaseReason.RendererDispose);
                 DisposeResource(_staging, "dispose-staging");
                 DisposeResource(_frameTexture, "dispose-frame-texture");
                 DisposeResource(_backBuffer, "dispose-back-buffer");

@@ -18,6 +18,7 @@ internal sealed unsafe class DirectGpuPresentation : IDisposable
         public ID3D11Texture2D? Texture;
         public IntPtr Handle, Buffer, Available, Ready, Writable;
         public bool Submitted;
+        public string? DiagnosticResource;
     }
 
     private readonly Slot[] _slots = { new(), new() };
@@ -26,14 +27,20 @@ internal sealed unsafe class DirectGpuPresentation : IDisposable
     private Slot? _current;
     private int _next;
     private bool _disposed;
+    private bool _firstFramePresented, _loggedDuplicateResize;
+    private readonly long _generation;
+    private readonly uint _width, _height;
     private readonly string? _diagnosticChannelId;
     public IntPtr Handle => _handle;
     public ID3D11Texture2D? CurrentTexture => _current?.Texture;
 
     public DirectGpuPresentation(ID3D11Device device, uint width, uint height, string name, string? sid,
-        string? diagnosticChannelId)
+        string? diagnosticChannelId, long adapterLuid, long generation)
     {
         _diagnosticChannelId = diagnosticChannelId;
+        _generation = generation;
+        _width = width;
+        _height = height;
         IntPtr factory = IntPtr.Zero;
         IntPtr descriptor = IntPtr.Zero;
         try
@@ -66,24 +73,52 @@ internal sealed unsafe class DirectGpuPresentation : IDisposable
             for (int i = 0; i < _slots.Length; i++)
             {
                 var slot = _slots[i];
-                slot.Texture = device.CreateTexture2D(new Texture2DDescription
+                string resourceName = $"{name}_{i}";
+                if (DirectGpuTextureDiagnostics.Enabled)
                 {
-                    Width = width, Height = height, MipLevels = 1, ArraySize = 1,
-                    Format = Format.B8G8R8A8_UNorm, SampleDescription = new SampleDescription(1, 0),
-                    Usage = ResourceUsage.Default, BindFlags = BindFlags.ShaderResource | BindFlags.RenderTarget,
-                    MiscFlags = ResourceOptionFlags.Shared | ResourceOptionFlags.SharedNTHandle,
-                });
-                slot.Texture.EvictionPriority = unchecked((uint)ResourcePriority.Maximum);
-                slot.Handle = RdpD3DRenderer.CreateNamedTextureHandle(slot.Texture, $"{name}_{i}", descriptor);
-                slot.Buffer = GetObject(_manager, 3, slot.Texture.NativePointer, "add-buffer");
-                slot.Available = GetObject(slot.Buffer, 3, "get-available-event");
-                slot.Ready = CreateSlotEvent(&attributes, $"{name}_ready{i}", false);
-                slot.Writable = CreateSlotEvent(&attributes, $"{name}_write{i}", true);
+                    slot.DiagnosticResource = DirectGpuTextureDiagnostics.ResourceId(resourceName);
+                    DirectGpuTextureDiagnostics.Descriptor(i, slot.DiagnosticResource, width, height, adapterLuid);
+                }
+                string diagnosticStage = "create-texture";
+                try
+                {
+                    slot.Texture = device.CreateTexture2D(new Texture2DDescription
+                    {
+                        Width = width, Height = height, MipLevels = 1, ArraySize = 1,
+                        Format = Format.B8G8R8A8_UNorm, SampleDescription = new SampleDescription(1, 0),
+                        Usage = ResourceUsage.Default, BindFlags = BindFlags.ShaderResource | BindFlags.RenderTarget,
+                        MiscFlags = ResourceOptionFlags.Shared | ResourceOptionFlags.SharedNTHandle,
+                    });
+                    if (slot.DiagnosticResource is { } id) DirectGpuTextureDiagnostics.Slot("create-texture", i, id, 0);
+                    diagnosticStage = "set-eviction-priority";
+                    slot.Texture.EvictionPriority = unchecked((uint)ResourcePriority.Maximum);
+                    diagnosticStage = "create-handle";
+                    slot.Handle = RdpD3DRenderer.CreateNamedTextureHandle(slot.Texture, resourceName, descriptor);
+                    if (slot.DiagnosticResource is { } handleId) DirectGpuTextureDiagnostics.Slot("create-handle", i, handleId, 0);
+                    diagnosticStage = "add-buffer";
+                    slot.Buffer = GetObject(_manager, 3, slot.Texture.NativePointer, "add-buffer");
+                    diagnosticStage = "create-events";
+                    slot.Available = GetObject(slot.Buffer, 3, "get-available-event");
+                    slot.Ready = CreateSlotEvent(&attributes, $"{name}_ready{i}", false);
+                    slot.Writable = CreateSlotEvent(&attributes, $"{name}_write{i}", true);
+                    if (slot.DiagnosticResource is { } selfId)
+                    {
+                        DirectGpuTextureDiagnostics.Slot("self-open-begin", i, selfId, 0);
+                        int hr = DirectGpuTextureDiagnostics.SelfOpen(device.NativePointer, resourceName);
+                        DirectGpuTextureDiagnostics.Slot("self-open-end", i, selfId, hr, ReadDeviceReason(device));
+                    }
+                }
+                catch (Exception slotError)
+                {
+                    if (slot.DiagnosticResource is { } failureId)
+                        DirectGpuTextureDiagnostics.Slot(diagnosticStage, i, failureId, slotError.HResult, ReadDeviceReason(device));
+                    throw;
+                }
             }
         }
         catch
         {
-            Dispose();
+            Dispose(DirectGpuReleaseReason.CreateFailed, width, height);
             throw;
         }
         finally
@@ -134,6 +169,7 @@ internal sealed unsafe class DirectGpuPresentation : IDisposable
         Check(setBuffer(_surface, slot.Buffer), "set-buffer");
         var present = (delegate* unmanaged[Stdcall]<IntPtr, int>)Vtbl(_manager)[9];
         Check(present(_manager), "present");
+        _firstFramePresented = true;
         slot.Submitted = true;
         _current = slot;
         _ready = null;
@@ -211,21 +247,53 @@ internal sealed unsafe class DirectGpuPresentation : IDisposable
         FailureLog.Write("direct-presentation." + stage, error, _diagnosticChannelId, code);
     }
 
-    public void Dispose()
+    private static int? ReadDeviceReason(ID3D11Device device)
+    {
+        try { return device.DeviceRemovedReason.Code; }
+        catch (Exception) { return null; }
+    }
+
+    internal void LogDuplicateResize()
+    {
+        if (_loggedDuplicateResize || !DirectGpuTextureDiagnostics.Enabled) return;
+        _loggedDuplicateResize = true;
+        for (int i = 0; i < _slots.Length; i++)
+            if (_slots[i].DiagnosticResource is { } id)
+                DirectGpuTextureDiagnostics.DuplicateResize(i, id, _generation, _width, _height);
+    }
+
+    public void Dispose() => Dispose(DirectGpuReleaseReason.RendererDispose, _width, _height);
+
+    internal void Dispose(DirectGpuReleaseReason reason, uint nextWidth, uint nextHeight)
     {
         if (_disposed) return;
         _disposed = true;
+        if (DirectGpuTextureDiagnostics.Enabled)
+        {
+            for (int i = 0; i < _slots.Length; i++)
+                if (_slots[i].Handle != IntPtr.Zero && _slots[i].DiagnosticResource is { } id)
+                    DirectGpuTextureDiagnostics.Release(i, id, reason, _generation, _firstFramePresented,
+                        _width, _height, nextWidth, nextHeight);
+        }
         Release(_surface, "release-surface");
         Release(_manager, "release-manager");
         Close(_lost, "close-lost-event");
         Close(_handle, "close-surface-handle");
-        foreach (var slot in _slots)
+        for (int i = 0; i < _slots.Length; i++)
         {
+            var slot = _slots[i];
             Release(slot.Buffer, "release-buffer");
             Close(slot.Available, "close-available-event");
             Close(slot.Ready, "close-ready-event");
             Close(slot.Writable, "close-writable-event");
-            Close(slot.Handle, "close-texture-handle");
+            if (slot.Handle != IntPtr.Zero && slot.DiagnosticResource is { } id)
+            {
+                DirectGpuTextureDiagnostics.Slot("close-handle-begin", i, id, 0);
+                int error = Close(slot.Handle, "close-texture-handle");
+                int hr = error <= 0 ? error : unchecked((int)(0x80070000u | ((uint)error & 0xFFFFu)));
+                DirectGpuTextureDiagnostics.Slot("close-handle-end", i, id, hr);
+            }
+            else Close(slot.Handle, "close-texture-handle");
             try { slot.Texture?.Dispose(); }
             catch (Exception ex) { Report("release-texture", error: ex); }
         }
@@ -238,9 +306,12 @@ internal sealed unsafe class DirectGpuPresentation : IDisposable
         catch (Exception error) { Report(stage, error: error); }
     }
 
-    private void Close(IntPtr handle, string stage)
+    private int Close(IntPtr handle, string stage)
     {
-        if (handle != IntPtr.Zero && !CloseHandle(handle)) Report(stage, Marshal.GetLastPInvokeError());
+        if (handle == IntPtr.Zero || CloseHandle(handle)) return 0;
+        int error = Marshal.GetLastPInvokeError();
+        Report(stage, error);
+        return error;
     }
 
     [DllImport("dcomp.dll", ExactSpelling = true)]

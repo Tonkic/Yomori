@@ -80,6 +80,8 @@ pub enum Frame {
         id: String,
         #[serde(rename = "agentVersion", default)]
         agent_version: String,
+        #[serde(rename = "agentExecutableSha256", default, skip_serializing_if = "Option::is_none")]
+        agent_executable_sha256: Option<String>,
         #[serde(rename = "impl", default)]
         implementation: String,
         #[serde(default)]
@@ -308,6 +310,8 @@ pub enum Frame {
         window_input: Option<WindowInput>,
         #[serde(rename = "frameTiming", default, skip_serializing_if = "std::ops::Not::not")]
         frame_timing: bool,
+        #[serde(rename = "gpuTextureDiagnostics", default, skip_serializing_if = "std::ops::Not::not")]
+        gpu_texture_diagnostics: bool,
     },
     McpReply {
         #[serde(default)]
@@ -408,6 +412,34 @@ pub fn read_frame<R: Read>(reader: &mut BufReader<R>) -> Result<Option<Frame>, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn texture_diagnostics_and_agent_hash_are_optional_wire_fields() {
+        for op in ["gpu_direct_start", "gpu_direct_rebind"] {
+            let legacy = serde_json::json!({"type": "mcp_call", "id": "x", "op": op});
+            let parsed = parse_line(&legacy.to_string()).unwrap();
+            assert!(matches!(parsed, Frame::McpCall { gpu_texture_diagnostics: false, .. }));
+            let row: Value = serde_json::from_str(&parsed.to_line().unwrap()).unwrap();
+            assert!(row.get("gpuTextureDiagnostics").is_none());
+
+            let enabled = serde_json::json!({
+                "type": "mcp_call", "id": "x", "op": op, "gpuTextureDiagnostics": true
+            });
+            let parsed = parse_line(&enabled.to_string()).unwrap();
+            assert!(matches!(parsed, Frame::McpCall { gpu_texture_diagnostics: true, .. }));
+            let row: Value = serde_json::from_str(&parsed.to_line().unwrap()).unwrap();
+            assert_eq!(row["gpuTextureDiagnostics"].as_bool(), Some(true));
+        }
+        let legacy = parse_line(r#"{"type":"hello"}"#).unwrap();
+        assert!(matches!(&legacy, Frame::Hello { agent_executable_sha256: None, .. }));
+        let row: Value = serde_json::from_str(&legacy.to_line().unwrap()).unwrap();
+        assert!(row.get("agentExecutableSha256").is_none());
+        let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let hello = serde_json::json!({"type": "hello", "agentExecutableSha256": hash});
+        let parsed = parse_line(&hello.to_string()).unwrap();
+        let row: Value = serde_json::from_str(&parsed.to_line().unwrap()).unwrap();
+        assert_eq!(row["agentExecutableSha256"].as_str(), Some(hash));
+    }
 
     #[test]
     fn window_mcp_wire_contract() {

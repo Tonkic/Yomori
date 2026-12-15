@@ -325,10 +325,12 @@ jobs:
 
       - name: 编译（Release / x64）
         shell: pwsh
+        env:
+          DIRECT_GPU_DIAG_BUILD: ${{ github.repository == 'Tonkic/Yomori' && (github.head_ref || github.ref_name) == 'fix/direct-gpu-shared-texture' }}
         run: |
           $outDir = (Join-Path $env:GITHUB_WORKSPACE 'ci-build').Replace('\', '/') + '/'
           dotnet build winui3/src/Yomori.App/Yomori.App.csproj `
-            -c Release -p:Platform=x64 -p:Version=${{ steps.ver.outputs.version }} -p:OutDir=$outDir
+            -c Release -p:Platform=x64 -p:DirectGpuDiagnosticBuild=$env:DIRECT_GPU_DIAG_BUILD -p:Version=${{ steps.ver.outputs.version }} -p:OutDir=$outDir
           if ($LASTEXITCODE -ne 0) { throw '主控构建失败' }
 
           # 外置 UI 看门狗：独立进程，抓主控端假死现场。
@@ -401,10 +403,12 @@ jobs:
       - name: 发布（自包含，带 .NET 运行时）
         if: inputs.self_contained
         shell: pwsh
+        env:
+          DIRECT_GPU_DIAG_BUILD: ${{ github.repository == 'Tonkic/Yomori' && (github.head_ref || github.ref_name) == 'fix/direct-gpu-shared-texture' }}
         run: |
           $pub = Join-Path $env:GITHUB_WORKSPACE 'ci-publish'
           dotnet publish winui3/src/Yomori.App/Yomori.App.csproj `
-            -c Release -p:Platform=x64 -p:Version=${{ steps.ver.outputs.version }} `
+            -c Release -p:Platform=x64 -p:DirectGpuDiagnosticBuild=$env:DIRECT_GPU_DIAG_BUILD -p:Version=${{ steps.ver.outputs.version }} `
             -r win-x64 --self-contained true -o $pub
 
       - name: 验证窗口 MCP 与 Rust 代理协议
@@ -428,7 +432,7 @@ jobs:
       - name: 验证 Rust 显存直传诊断
         shell: pwsh
         run: |
-          foreach ($suite in @('gpu_direct_capture::tests::', 'wgc_capture::tests::')) {
+          foreach ($suite in @('gpu_direct_capture::tests::', 'wgc_capture::tests::', 'gpu_texture_diag::tests::', 'proto::tests::texture_diagnostics_and_agent_hash_are_optional_wire_fields')) {
             cargo test --locked --manifest-path winui3/agent-rs/Cargo.toml --lib $suite
             if ($LASTEXITCODE -ne 0) { throw "Rust 显存直传诊断测试失败：$suite" }
           }
@@ -788,6 +792,26 @@ jobs:
           }
           if (Test-Path -LiteralPath $defaultExe) { throw '覆盖安装在默认目录产生了第二份程序' }
 
+      - name: 记录诊断测试包摘要
+        if: github.repository == 'Tonkic/Yomori' && (github.head_ref || github.ref_name) == 'fix/direct-gpu-shared-texture'
+        shell: pwsh
+        env:
+          DIAGNOSTIC_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          DIAGNOSTIC_PRODUCT_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          $files = @(Get-ChildItem -LiteralPath dist -File | Where-Object { $_.Extension -in '.zip', '.exe' })
+          if ($files.Count -ne 2) { throw '预期一个绿色 ZIP 和一个安装 EXE' }
+          $files += Get-Item -LiteralPath 'dist/app/Yomori.exe', 'dist/app/agent-rust/Yomori.Agent.exe'
+          $lines = @("source=$env:DIAGNOSTIC_HEAD_SHA", "checkout=$(& git rev-parse HEAD)", "version=$env:DIAGNOSTIC_PRODUCT_VERSION")
+          foreach ($file in $files) {
+            $lines += ('{0}  {1}  {2} bytes' -f (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $file.Name, $file.Length)
+          }
+          $lines | Set-Content -LiteralPath 'dist/direct-gpu-build-sha256.txt' -Encoding utf8
+          $lines | ForEach-Object { Write-Host $_ }
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value @('### Direct GPU diagnostic checksums', '~~~text')
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $lines
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '~~~'
+
       - name: 上传发布包
         uses: actions/upload-artifact@v4
         with:
@@ -795,5 +819,6 @@ jobs:
           path: |
             dist/*.zip
             dist/*.exe
+            dist/direct-gpu-build-sha256.txt
           retention-days: ${{ inputs.retention_days }}
           if-no-files-found: error

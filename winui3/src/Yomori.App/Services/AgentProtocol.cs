@@ -66,6 +66,9 @@ public sealed class HelloFrame : AgentFrame
     [JsonPropertyName("agentVersion")]
     public string AgentVersion { get; set; } = "";
 
+    [JsonPropertyName("agentExecutableSha256")]
+    public string? AgentExecutableSha256 { get; set; }
+
     [JsonPropertyName("impl")]
     public string Impl { get; set; } = "";
 
@@ -394,6 +397,7 @@ public sealed class McpCallFrame : AgentFrame
     [JsonPropertyName("processExe")] public string? ProcessExe { get; set; }
     [JsonPropertyName("windowInput")] public WindowInputFrame? WindowInput { get; set; }
     [JsonPropertyName("frameTiming")] public bool FrameTiming { get; set; }
+    [JsonPropertyName("gpuTextureDiagnostics")] public bool GpuTextureDiagnostics { get; set; }
 }
 
 public sealed class McpReplyFrame : AgentFrame
@@ -464,6 +468,7 @@ public static class AgentProtocol
                 break;
             case HelloFrame f:
                 fields["agentVersion"] = f.AgentVersion;
+                if (f.AgentExecutableSha256 is not null) fields["agentExecutableSha256"] = f.AgentExecutableSha256;
                 fields["impl"] = f.Impl;
                 fields["user"] = f.User;
                 fields["sessionId"] = f.SessionId;
@@ -574,6 +579,7 @@ public static class AgentProtocol
                 if (f.ProcessExe is not null) fields["processExe"] = f.ProcessExe;
                 if (f.WindowInput is not null) fields["windowInput"] = f.WindowInput;
                 if (f.FrameTiming) fields["frameTiming"] = true;
+                if (f.GpuTextureDiagnostics) fields["gpuTextureDiagnostics"] = true;
                 break;
             case McpReplyFrame f:
                 fields["ok"] = f.Ok;
