@@ -1170,7 +1170,7 @@ impl WgcCapturer {
         if trimmed.is_empty() {
             return Err("共享纹理名为空".to_string());
         }
-        let tex = self.open_shared_texture(trimmed, None)?;
+        let tex = self.open_shared_texture(trimmed)?;
         let mutex = match unsafe { com_qi(tex, &IID_IDXGIKEYEDMUTEX) } {
             Ok(m) => m,
             Err(hr) => {
@@ -1208,7 +1208,7 @@ impl WgcCapturer {
         for (i, slot) in buffers.slots.iter_mut().enumerate() {
             let resource_name = format!("{name}_{i}");
             slot.diagnostic = texture_diagnostics.then(|| SlotLog::new(&resource_name, i));
-            slot.texture = self.open_shared_texture(&resource_name, slot.diagnostic.as_ref())?;
+            slot.texture = self.open_shared_texture_with_diagnostics(&resource_name, slot.diagnostic.as_ref())?;
             slot.writable = open_presentation_event(&format!("{name}_write{i}"), 0x0010_0000, "open_writable_event", &self.report)?;
             slot.ready = open_presentation_event(&format!("{name}_ready{i}"), 0x0002, "open_ready_event", &self.report)?;
         }
@@ -1224,7 +1224,11 @@ impl WgcCapturer {
         Ok(format!("已挂载直呈双缓冲 {name} ({}x{})", desc.width, desc.height))
     }
 
-    fn open_shared_texture(&self, trimmed: &str, diagnostic: Option<&SlotLog>) -> Result<*mut c_void, String> {
+    fn open_shared_texture(&self, trimmed: &str) -> Result<*mut c_void, String> {
+        self.open_shared_texture_with_diagnostics(trimmed, None)
+    }
+
+    fn open_shared_texture_with_diagnostics(&self, trimmed: &str, diagnostic: Option<&SlotLog>) -> Result<*mut c_void, String> {
         if let Some(log) = diagnostic {
             let requested = self.requested_adapter_luid.map_or_else(|| "unknown".to_owned(),
                 |luid| format!("0x{:016X}", luid as u64));
