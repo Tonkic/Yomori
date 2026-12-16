@@ -34,6 +34,10 @@ internal sealed class ConditionalQueueJournal(string path)
         : accepted ? row with { Running = true, Sent = true }
         : row with { Status = "failed", Running = false, NeverDispatched = true };
 
+    internal static QueueOperation? RecordNoWrite(QueueOperation row, string commandId)
+        => row.Terminal || row.CommandId != commandId || row.Sent || row.Running ? null
+            : row with { Status = "failed", NeverDispatched = true };
+
     internal static string? TerminalFromAgent(string phase, string outcome) => (phase, outcome) switch
     {
         ("done", "completed") => "completed",

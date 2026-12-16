@@ -128,10 +128,11 @@ public sealed partial class MainViewModel
             }
         }
         var snapshot = BuildConditionalPlan();
+        var blocked = BlocksManualQueueStart();
         return new { contract = ConditionalQueueJournal.Contract, controller_id = QueueJournal.Controller(),
             revision = snapshot.Revision, finish_digest = snapshot.Finish, tasks = snapshot.Rows,
-            executable = snapshot.Frozen is not null && !BlocksManualQueueStart(),
-            blocker = snapshot.Blocker ?? (BlocksManualQueueStart() ? "unresolved_operation" : null),
+            executable = snapshot.Frozen is not null && !blocked,
+            blocker = snapshot.Blocker ?? (blocked ? "unresolved_operation" : null),
             finish_policy = "keep", max_channels = 1 };
     }
 
@@ -192,6 +193,19 @@ public sealed partial class MainViewModel
         }
     }
 
+    private void NoteConditionalNoWrite(BoundQueue run, string commandId)
+    {
+        try
+        {
+            QueueJournal.Set(run.Operation.Controller, run.Operation.OperationId, _conditionalOwner,
+                row => ConditionalQueueJournal.RecordNoWrite(row, commandId));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            AppendLog("[MCP] 未派发回执无法持久化；保留未决保护。");
+        }
+    }
+
     private void NoteConditionalSend(string commandId)
     {
         if (_boundQueue is not { } run || run.CommandId != commandId) return;
@@ -229,6 +243,7 @@ public sealed partial class MainViewModel
         if (_boundQueue is not { } run) return true;
         var status = tick.Status;
         if (run.CommandId is null || commandId != run.CommandId || status?.CommandId != run.CommandId
+            || status.SourceGeneration != run.Generation
             || !run.Gateway.Server.IsCurrentGeneration(run.Generation)) return false;
         var final = ConditionalQueueJournal.TerminalFromAgent(status.Phase, status.TerminalOutcome);
         if (final is null) return false;

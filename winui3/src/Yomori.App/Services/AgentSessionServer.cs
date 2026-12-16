@@ -229,6 +229,7 @@ public sealed partial class AgentSessionServer : IDisposable
             switch (frame)
             {
                 case StatusFrame status:
+                    status.SourceGeneration = session.Generation;
                     session.LastStatus = status;
                     session.RecordTerminal(status.Id, status.Phase);
                     await _statuses.Writer.WriteAsync(status, token).ConfigureAwait(false);
@@ -256,10 +257,9 @@ public sealed partial class AgentSessionServer : IDisposable
                     break;
                 case AckFrame ack:
                     Trace("master_ack", ack.Id, 0, ack.Ok ? 1 : 0, 0);
-                    if (_session is not null)
-                    {
-                        _session.LastAck = ack;
-                    }
+                    // A read finishing during reconnect still belongs to the
+                    // authenticated socket from which the frame was read.
+                    session.LastAck = ack;
 
                     if (!ack.Ok)
                     {
@@ -348,7 +348,21 @@ public sealed partial class AgentSessionServer : IDisposable
     public bool SendStop(string id, bool emergency)
     {
         var session = _session;
-        if (session is null || !session.IsFresh) return false;
+        return session is { IsFresh: true } && SendStopTo(session, id, emergency);
+    }
+
+    internal bool SendConditionalStop(string generation, string id)
+    {
+        var session = _session;
+        if (session is not { IsFresh: true, ConditionalQueueTerminal: true, Implementation: "rust" }) return false;
+        // A reconnect may stop the original command only if the authenticated
+        // Rust agent claims it in Hello. This is not evidence of cancellation.
+        if (session.Generation != generation && session.LastCommandId != id) return false;
+        return SendStopTo(session, id, emergency: true);
+    }
+
+    private bool SendStopTo(AgentSession session, string id, bool emergency)
+    {
         try { session.Send(new StopFrame { Id = id, Emergency = emergency }); }
         catch (IOException) { return false; }
         catch (ObjectDisposedException) { return false; }

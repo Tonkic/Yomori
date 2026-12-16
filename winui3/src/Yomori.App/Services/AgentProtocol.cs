@@ -177,6 +177,8 @@ internal sealed class CaptureLogErrorFrame : AgentFrame
 
 public sealed class StatusFrame : AgentFrame
 {
+    [JsonIgnore]
+    internal string SourceGeneration { get; set; } = "";
     [JsonPropertyName("terminalOutcome")]
     public string TerminalOutcome { get; set; } = "";
 
@@ -466,6 +468,7 @@ public static class AgentProtocol
                 fields["agentNonce"] = f.AgentNonce;
                 break;
             case HelloFrame f:
+                if (f.ConditionalQueueTerminal) fields["conditionalQueueTerminal"] = true;
                 fields["agentVersion"] = f.AgentVersion;
                 fields["impl"] = f.Impl;
                 fields["user"] = f.User;
@@ -512,6 +515,7 @@ public static class AgentProtocol
                 fields["tailToken"] = f.TailToken;
                 break;
             case StatusFrame f:
+                if (!string.IsNullOrEmpty(f.TerminalOutcome)) fields["terminalOutcome"] = f.TerminalOutcome;
                 fields["agentUser"] = f.AgentUser;
                 fields["agentVersion"] = f.AgentVersion;
                 fields["phase"] = f.Phase;

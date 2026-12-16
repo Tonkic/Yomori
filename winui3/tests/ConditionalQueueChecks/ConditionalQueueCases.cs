@@ -58,6 +58,16 @@ internal static class ConditionalQueueCases
                   "late same-command reject recorded once");
             Check(restarted.Read(controller, "busy-ack") is { Terminal: true, Status: "failed", NeverDispatched: true, Running: false }
                   && !new ConditionalQueueJournal(path).IsPending(), "reject releases only its durable reservation");
+            Check(store.Reserve(controller, "prewrite", "approved", "owner", true) is (_, true), "reserve prewrite");
+            Check(store.Set(controller, "prewrite", "owner", r => r with { CommandId = "prewrite-cmd" }), "bind prewrite");
+            Check(!store.Set(controller, "prewrite", "owner", r => ConditionalQueueJournal.RecordNoWrite(r, "foreign")),
+                  "no-write proof must belong to the original command");
+            Check(store.IsPending() && ConditionalQueueJournal.RecordNoWrite(
+                store.Read(controller, "prewrite")! with { Sent = true }, "prewrite-cmd") is null,
+                "no-write proof cannot replace known send");
+            Check(store.Set(controller, "prewrite", "owner", r => ConditionalQueueJournal.RecordNoWrite(r, "prewrite-cmd"))
+                && restarted.Read(controller, "prewrite") is { Status: "failed", NeverDispatched: true }
+                && !restarted.IsPending(), "deterministic no-write releases only this operation");
             Console.WriteLine("Conditional queue journal checks passed.");
         }
         finally

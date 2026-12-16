@@ -3131,8 +3131,16 @@ public sealed partial class MainViewModel : ObservableObject
         _controllerSessionReturn.CancelPending();
         if (_boundQueue is { } active)
         {
-            if (!active.Gateway.Server.IsCurrentGeneration(active.Generation)) return;
-            if (active.CommandId is { } command) active.Gateway.WriteStop(command, emergency: true);
+            if (active.CommandId is { } command)
+            {
+                if (!active.Gateway.Server.SendConditionalStop(active.Generation, command))
+                    AppendLog("[MCP] 无法向原任务发送停止；请检查副会话，未决保护保持。");
+                else
+                    _runStoppedOrError = true;
+                // Do not route the same request through legacy unbound stop.
+                RaisePanelChanged();
+                return;
+            }
         }
         foreach (var run in _sessions.ToList()) RequestScopeStop(run);
         RaisePanelChanged();
@@ -8467,11 +8475,29 @@ public sealed partial class MainViewModel : ObservableObject
                 FinishScopeStartup(session, "通道代理未就绪");
                 return;
             }
-            var written = _boundQueue is { } bound
-                ? bound.Gateway.WriteConditionalCommand(command, bound.Generation)
-                : gateway.WriteCommand(command);
+            var bound = _boundQueue;
+            bool written;
+            try
+            {
+                written = bound is null
+                    ? gateway.WriteCommand(command)
+                    : bound.Gateway.WriteConditionalCommand(command, bound.Generation);
+            }
+            catch (Exception ex) when (bound is not null && (ex is IOException or System.Net.Sockets.SocketException or ObjectDisposedException))
+            {
+                // A write exception cannot prove that the peer received no bytes.
+                AppendLog("[MCP] 传输中断，派发状态未知；保留未决保护，不自动重发。");
+                FinishScopeStartup(session, "派发状态未知");
+                return;
+            }
             if (!written)
             {
+                if (bound is not null)
+                {
+                    NoteConditionalNoWrite(bound, command.Id);
+                    FinishScopeStartup(session, "代理未收到任务");
+                    return;
+                }
                 AppendLog($"[通道：{tag}] ✗ 指令下发失败：{gateway.LastError}");
                 _ = DialogHelper.ShowMessageAsync("下发失败",
                     $"通道「{tag}」无法把指令送到代理（{gateway.CommandPath}）。\n\n" +

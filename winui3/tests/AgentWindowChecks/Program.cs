@@ -256,6 +256,15 @@ try
     Require((await desktop).Data == "desktop", "Legacy desktop calls must still work");
 
     using var first = await Connect();
+    var originalGeneration = server.CurrentGeneration ?? throw new InvalidOperationException("Missing authenticated session");
+    first.Write(new StatusFrame { Id = "round6-check", Phase = "stopped", TerminalOutcome = "cancelled",
+        SourceGeneration = "client-cannot-assert-generation" });
+    var originalStatus = await server.Statuses.ReadAsync(deadline.Token);
+    Require(originalStatus.SourceGeneration == originalGeneration && originalStatus.TerminalOutcome == "cancelled", "Status source must be set by receiving socket");
+    first.Write(new AckFrame { Id = "round6-check", Ok = false });
+    first.ConfirmReady();
+    Require(server.ReadConditionalAck(originalGeneration, "round6-check") is { Ok: false },
+        "Negative ACK must remain available on its own session");
     replacedBinding.Complete(900, ready);
     Require(replacedBinding.AdapterLuid == 0 && binding.AdapterLuid == 0, "GPU identity survived reconnect");
     Console.WriteLine("Direct GPU startup readiness checks passed.");
@@ -265,6 +274,13 @@ try
     var replaced = server.CaptureWindowAsync(processExe, deadline.Token);
     first.Expect("observe_window"); // The capability is cached only for this TCP connection.
     using var second = await Connect();
+    Require(server.ReadConditionalAck(server.CurrentGeneration!, "round6-check") is null,
+        "A new session must not inherit the previous socket's ACK");
+    Require(!server.SendConditionalStop(originalGeneration, "unrelated"),
+        "Reconnect must not receive stop for an unrelated command");
+    Require(server.SendConditionalStop(originalGeneration, "round6-check")
+        && second.Read() is StopFrame { Id: "round6-check", Emergency: true },
+        "Authenticated Rust reconnect reporting the same command must receive exact stop");
     var (discarded, discardedGeneration) = await replaced;
     Require(!discarded.Ok && discardedGeneration is null && !server.IsCurrentGeneration(generation1), "An interrupted connection retained its generation");
 
@@ -409,7 +425,8 @@ sealed class FakeAgent : IDisposable
         var challenge = (ChallengeFrame)_reader.ReadFrame()!;
         var nonce = new byte[16];
         _writer.Write(new AuthFrame { Mac = Convert.ToBase64String(AgentKeyStore.ComputeMac(key, Convert.FromBase64String(challenge.Nonce), nonce)), AgentNonce = Convert.ToBase64String(nonce) });
-        _writer.Write(new HelloFrame { AgentVersion = "3.2.5", Impl = "rust", User = user, SessionId = 73 });
+        _writer.Write(new HelloFrame { AgentVersion = "3.2.5", Impl = "rust", User = user, SessionId = 73,
+            ConditionalQueueTerminal = true, LastCommandId = "round6-check" });
         if (_reader.ReadFrame() is not HelloOkFrame) throw new InvalidOperationException("Mock agent denied");
     }
 
@@ -419,6 +436,9 @@ sealed class FakeAgent : IDisposable
         if (_reader.ReadFrame() is not PingFrame { Type: AgentMessageTypes.Pong, T: 42 })
             throw new InvalidOperationException("Mock agent handshake incomplete");
     }
+
+    public void Write(AgentFrame frame) => _writer.Write(frame);
+    public AgentFrame? Read() => _reader.ReadFrame();
 
     public McpCallFrame Expect(string op) => _reader.ReadFrame() is McpCallFrame call && call.Op == op
         ? call : throw new InvalidOperationException($"Expected {op}");

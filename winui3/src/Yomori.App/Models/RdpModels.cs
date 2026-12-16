@@ -1405,6 +1405,7 @@ public sealed class RdpCandidateProcess
 /// <summary>Agent 的运行状态快照。</summary>
 public sealed class RdpStatus
 {
+    internal string SourceGeneration { get; set; } = "";
     public string TerminalOutcome { get; set; } = "";
     public string CommandId { get; set; } = string.Empty;
     public string AgentUser { get; set; } = string.Empty;

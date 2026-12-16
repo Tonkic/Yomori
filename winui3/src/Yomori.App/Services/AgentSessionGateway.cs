@@ -231,6 +231,7 @@ public sealed class AgentSessionGateway : IRdpChannelGateway, IDisposable
                 AgentVersion = frame.AgentVersion,
                 Phase = frame.Phase,
                 TerminalOutcome = frame.TerminalOutcome,
+                SourceGeneration = frame.SourceGeneration,
                 StatusText = frame.StatusText,
                 CurrentTask = frame.CurrentTask,
                 Progress = frame.Progress,
