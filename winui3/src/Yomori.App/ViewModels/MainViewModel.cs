@@ -2481,7 +2481,7 @@ public sealed partial class MainViewModel : ObservableObject
     /// </summary>
     public void Start()
     {
-        if (IsRunning || ScriptTransferGate.BlocksStart)
+        if (IsRunning || ScriptTransferGate.BlocksStart || BlocksManualQueueStart())
         {
             return;
         }
@@ -2532,7 +2532,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     public async Task StartScopeAsync(string id)
     {
-        if (ScriptTransferGate.BlocksStart) return;
+        if (ScriptTransferGate.BlocksStart || BlocksManualQueueStart()) return;
         if (ActiveRunForScope(id) is not null || (IsRunning && _runAbortRequested)) return;
         if (id.Length != 0 && !RdpSettings.Enabled) return;
 
@@ -2680,7 +2680,7 @@ public sealed partial class MainViewModel : ObservableObject
             if (!await EnsureChannelAgentsAsync(plan.ToLaunch.Select(entry => entry.Channel))) return;
             await RunOnUiThreadAsync(() =>
             {
-                if (!IsRunning && !ScriptTransferGate.BlocksStart) StartCore(plan);
+                if (!IsRunning && !ScriptTransferGate.BlocksStart && !BlocksManualQueueStart()) StartCore(plan);
             });
         }
         finally { _pendingScriptStarts--; }
@@ -2836,7 +2836,7 @@ public sealed partial class MainViewModel : ObservableObject
                 $"本轮启动 {plan.ToLaunch.Count} 条会话通道并行执行：" +
                 string.Join("、", plan.ToLaunch.Select(p => p.Channel.DisplayName)) + "。");
 
-            _ = RunChannelsAsync(plan.ToLaunch);
+            _ = RunChannelsAsync(plan.ToLaunch, prevalidated: _boundQueue is not null);
         }
 
         RaisePanelChanged();
@@ -2951,7 +2951,8 @@ public sealed partial class MainViewModel : ObservableObject
         var localChannels = 0;
 
         // 任务启动会新开会话、改变控制台归属 —— 交给调度器延迟应用
-        NotifyUuFixRelevantAction("开始执行任务");
+        var conditional = _boundQueue is not null;
+        if (!conditional) NotifyUuFixRelevantAction("开始执行任务");
 
         Interlocked.Increment(ref _channelRunDepth);
         try
@@ -2996,7 +2997,7 @@ public sealed partial class MainViewModel : ObservableObject
 
         // 批次收敛点：所有通道的准备流程都已返回（连接成功/失败/超时都算），
         // 此时合并成一次切回，而不是每条通道各切一次。
-        await TriggerControllerSessionReturnAsync("任务启动", localChannels > 0);
+        if (!conditional) await TriggerControllerSessionReturnAsync("任务启动", localChannels > 0);
     }
 
     /// <summary>
@@ -3128,6 +3129,8 @@ public sealed partial class MainViewModel : ObservableObject
 
         // 停止时先作废尚未提交的切回请求：用户要的是「停下」，不是把桌面再抢一次。
         _controllerSessionReturn.CancelPending();
+        if (_boundQueue is { CommandId: { } command } active)
+            active.Gateway.WriteStop(command, emergency: true);
         foreach (var run in _sessions.ToList()) RequestScopeStop(run);
         RaisePanelChanged();
     }
@@ -7932,6 +7935,7 @@ public sealed partial class MainViewModel : ObservableObject
     /// </summary>
     public async Task ConnectAndRunAsync()
     {
+        if (BlocksManualQueueStart()) return;
         var channel = ChannelFromSettings();
         var plan = RdpChannelPlanner.Plan(Tasks, null, rdpEnabled: false);
         foreach (var skipped in plan.Skipped)
@@ -7945,7 +7949,7 @@ public sealed partial class MainViewModel : ObservableObject
         Task run = Task.CompletedTask;
         await RunOnUiThreadAsync(() =>
         {
-            if (IsRunning || IsRdpBusy || GetAgentTarget(channel) != GetAgentTarget(ChannelFromSettings())) return;
+            if (IsRunning || IsRdpBusy || BlocksManualQueueStart() || GetAgentTarget(channel) != GetAgentTarget(ChannelFromSettings())) return;
 
             _runStoppedOrError = false;
             _runAbortRequested = false;
@@ -8319,8 +8323,14 @@ public sealed partial class MainViewModel : ObservableObject
         // 代理没连上时不再弹窗拦下（见 ValidateChannel 末尾的说明），而是先把通道连起来，
         // 再等它上线；超过 AgentOnlineTimeoutSeconds 秒才判失败。
         // 顺序必须是"先连后发"：代理只认已经建立的会话，指令写早了根本送不到（WriteCommand 会直接失败）。
-        var preConnected = false;
-        if (!_agentSessions.IsOnline(channel))
+        var conditional = _boundQueue is not null;
+        var preConnected = conditional;
+        if (conditional && gateway is not AgentSessionGateway { IsOnline: true })
+        {
+            FinishScopeStartup(session, "通道代理未就绪");
+            return;
+        }
+        if (!conditional && !_agentSessions.IsOnline(channel))
         {
             session.SetStatusText("正在连接通道…");
             MirrorSessionIfActive(session);
@@ -8433,7 +8443,7 @@ public sealed partial class MainViewModel : ObservableObject
         var command = new RdpCommand
         {
             Tasks = commandTasks,
-            ShutdownAfterDone = Config.ShutdownAfterDone,
+            ShutdownAfterDone = !conditional && Config.ShutdownAfterDone,
             ShutdownDelaySeconds = Config.ShutdownDelaySeconds,
             EnableTimeoutScreenshot = Config.EnableTimeoutScreenshot,
             EnableLogErrorScreenshot = logErrorScreenshot,
@@ -8449,6 +8459,11 @@ public sealed partial class MainViewModel : ObservableObject
         var trackingCommand = false;
         try
         {
+            if (!BindConditionalCommand(session, command))
+            {
+                FinishScopeStartup(session, "通道代理未就绪");
+                return;
+            }
             if (!gateway.WriteCommand(command))
             {
                 AppendLog($"[通道：{tag}] ✗ 指令下发失败：{gateway.LastError}");
@@ -8473,6 +8488,7 @@ public sealed partial class MainViewModel : ObservableObject
             // 复位状态累加器并记下本指令的归属与下发时刻，供轮询校验状态和启动宽限期。
             gateway.ResetStatus(command.Id);
             session.Begin(command.Id, tasks.Count, DateTimeOffset.Now, command.EnableModelLogErrorScreenshot);
+            MarkConditionalRunning(command.Id, gateway.TryReadAck(command.Id));
             trackingCommand = true;
         }
         finally
@@ -8483,6 +8499,12 @@ public sealed partial class MainViewModel : ObservableObject
         {
             session.StopBeforeCommand = false;
             RequestScopeStop(session);
+            MirrorSessionIfActive(session);
+            return;
+        }
+        if (conditional)
+        {
+            session.SetStatusText("已下发批准范围，等待代理状态");
             MirrorSessionIfActive(session);
             return;
         }
@@ -9104,6 +9126,7 @@ public sealed partial class MainViewModel : ObservableObject
             return;
         }
 
+        UpdateConditionalReceipt(session.CommandId, tick);
         session.MarkCompletionReported();
 
         var status = tick.Status;
@@ -9120,7 +9143,7 @@ public sealed partial class MainViewModel : ObservableObject
 
         // 收尾方式由本通道的收尾任务决定（收尾行恒在末位，一条通道只有一条）。
         // 与代理侧同一个纯函数，两边不会各说一套。
-        var finishMode = TaskTypeResolver.ResolveSessionFinish(
+        var finishMode = _boundQueue is not null ? SessionFinishModes.Keep : TaskTypeResolver.ResolveSessionFinish(
             TaskScopePlanner.TasksForScope(Tasks, session.ChannelId).Where(t => t.Enabled));
 
         // 「手动停止」不是异常：代理对停止请求同样以 abnormal 收尾
@@ -9259,6 +9282,8 @@ public sealed partial class MainViewModel : ObservableObject
             return;
         }
 
+        var conditional = _boundQueue is not null;
+        EndConditionalBatch();
         StopRdpPolling();
         IsRdpBusy = false;
         IsRunning = false;
@@ -9274,7 +9299,7 @@ public sealed partial class MainViewModel : ObservableObject
 
         RaisePanelChanged();
 
-        if (Config.AutoExitAfterDone && !_runStoppedOrError)
+        if (!conditional && Config.AutoExitAfterDone && !_runStoppedOrError)
         {
             AppendLog("已启用任务完成后自动退出程序，程序即将退出。");
             var timer = _dispatcher.CreateTimer();

@@ -93,6 +93,11 @@ public sealed partial class YomoriMcpServer : IDisposable
             readOnly: false, destructive: true, idempotent: true),
     };
 
+    private static readonly object ConditionalQueueTool = Tool("yomori_conditional_queue", "预览、按版本启动、查询与取消队列",
+            "需开启 MCP 控制并设置 Bearer。snapshot 取得快照；start 提交同一快照与操作号；receipt/cancel 按主控与操作号查询或取消。",
+            """{"type":"object","properties":{"action":{"enum":["snapshot","start","receipt","cancel"]},"contract":{"type":"string"},"controller_id":{"type":"string"},"operation_id":{"type":"string"},"run_id":{"type":["string","null"]},"revision":{"type":"string"},"finish_digest":{"type":"string"},"tasks":{"type":"array","maxItems":128,"items":{"type":"object","properties":{"task_id":{"type":"string"},"channel_id":{"type":"string"},"binding_digest":{"type":"string"}},"required":["task_id","channel_id","binding_digest"],"additionalProperties":false}}},"required":["action"],"additionalProperties":false}""",
+            readOnly: false, destructive: true, idempotent: true);
+
     private readonly MainViewModel _vm;
     private readonly DispatcherQueue _dispatcher;
     private readonly Action<string> _log;
@@ -280,7 +285,8 @@ public sealed partial class YomoriMcpServer : IDisposable
             {
                 "initialize" => BuildInitializeResult(req),
                 "ping" => new { },
-                "tools/list" => new { tools = ToolDefinitions },
+                "tools/list" => new { tools = EnvFlag("YOMORI_CONDITIONAL_QUEUE")
+                    ? ToolDefinitions.Append(ConditionalQueueTool).ToArray() : ToolDefinitions },
                 "resources/list" => new { resources = Array.Empty<object>() },
                 "resources/templates/list" => new { resourceTemplates = Array.Empty<object>() },
                 "prompts/list" => new { prompts = Array.Empty<object>() },
@@ -325,6 +331,13 @@ public sealed partial class YomoriMcpServer : IDisposable
                 return await StartFrameAsync(request.Channel, request.Exe, "window", request.Format, request.Access == "control", request.Luid, request).ConfigureAwait(false);
             }
             return await FramesAsync(a).ConfigureAwait(false);
+        }
+        if (tool == "yomori_conditional_queue")
+        {
+            if (!EnvFlag("YOMORI_CONDITIONAL_QUEUE")) return Err("CONDITIONAL_QUEUE_DISABLED");
+            if (!hasArgs || !_access.TokenRequired || !_access.Authorized(http.Headers["Authorization"]))
+                return Err("CONDITIONAL_QUEUE_BEARER_REQUIRED");
+            return await ConditionalQueueAsync(a).ConfigureAwait(false);
         }
         var args = hasArgs && tool is not ("yomori_window_screenshot" or "yomori_window_input"
             or "yomori_window_activate" or "yomori_window_pick" or "yomori_windows_list"
@@ -618,6 +631,40 @@ public sealed partial class YomoriMcpServer : IDisposable
         }
         finally { _inputGate.Release(); }
     }
+
+    private Task<object> ConditionalQueueAsync(JsonElement args) => OnUiAsync<object>(() =>
+    {
+        if (!_vm.Config.McpAllowControl) return Err("CONDITIONAL_QUEUE_CONTROL_DISABLED");
+        if (!args.TryGetProperty("action", out var field) || field.ValueKind != JsonValueKind.String)
+            return Err("CONDITIONAL_QUEUE_INVALID_REQUEST");
+        static string Text(JsonElement data, string name) => data.TryGetProperty(name, out var prop)
+            && prop.ValueKind == JsonValueKind.String ? prop.GetString() ?? "" : "";
+        var action = field.GetString();
+        var controller = Text(args, "controller_id");
+        var operation = Text(args, "operation_id");
+        if (action != "snapshot" && (!ConditionalQueueJournal.Token(controller) || !ConditionalQueueJournal.Token(operation)))
+            return Err("CONDITIONAL_QUEUE_INVALID_IDENTITY");
+        try
+        {
+            object? value = action switch
+            {
+                "snapshot" => _vm.ConditionalSnapshot(),
+                "start" => args.Deserialize<MainViewModel.QueueRequest>(JsonRead) is { } request
+                    ? _vm.ConditionalStart(request) : null,
+                "receipt" => _vm.ConditionalReceipt(controller, operation),
+                "cancel" => args.TryGetProperty("run_id", out var r) && r.ValueKind != JsonValueKind.Null
+                    ? ConditionalQueueJournal.Token(Text(args, "run_id"))
+                        ? _vm.ConditionalCancel(controller, operation, Text(args, "run_id")) : null
+                    : _vm.ConditionalCancel(controller, operation, null),
+                _ => null,
+            };
+            return value is not null ? Ok(value) : Err("CONDITIONAL_QUEUE_UNVERIFIED");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return Err("CONDITIONAL_QUEUE_STORAGE_OR_REQUEST_UNAVAILABLE");
+        }
+    });
 
     private Task<object> TasksAsync(ToolArgs args) => OnUiAsync<object>(() =>
     {
