@@ -52,6 +52,8 @@ public sealed class AppConfig : ObservableObject
     private string _updateProxyUrl = string.Empty;
     private bool _rdpAccelerationEnabled;
     private string _rdpAccelerationPrefix = string.Empty;
+    private bool? _telemetryUploadChoice;
+    private string _telemetryScriptLogStatus = "关闭后会清理本机尚未发送的统计和日志包。";
 
     public AppConfig()
     {
@@ -176,6 +178,28 @@ public sealed class AppConfig : ObservableObject
     {
         get => _mcpEnabled;
         set => SetProperty(ref _mcpEnabled, value);
+    }
+
+    /// <summary>空值表示尚未确认。启动迁移和已保存的选择决定生效状态。</summary>
+    [JsonPropertyName("telemetry_upload_enabled")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public bool? TelemetryUploadChoice
+    {
+        get => _telemetryUploadChoice;
+        set
+        {
+            if (SetProperty(ref _telemetryUploadChoice, value)) OnPropertyChanged(nameof(TelemetryUploadEnabled));
+        }
+    }
+
+    [JsonIgnore]
+    public bool TelemetryUploadEnabled => TelemetryUploadChoice == true;
+
+    [JsonIgnore]
+    public string TelemetryScriptLogStatus
+    {
+        get => _telemetryScriptLogStatus;
+        set => SetProperty(ref _telemetryScriptLogStatus, value);
     }
 
     [JsonPropertyName("mcp_allow_control")]

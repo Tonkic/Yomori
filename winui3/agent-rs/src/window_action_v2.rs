@@ -79,7 +79,7 @@ impl WindowFrames {
         if method == "pick" {
             stable()?;
             let (w, hgt, crop) = target.window.geometry()?;
-            let (mut pixels, time) = wgc_capture::capture_window_bgra(false, h, w, hgt, crop, &stable)?;
+            let (mut pixels, time) = wgc_capture::capture_window_bgra(false, h, w, hgt, crop, &stable, self.capture_report())?;
             let (width, height) = (crop[2] as i32, crop[3] as i32);
             let png = desktop::encode_bgrx_to_png(width, height, &mut pixels)?;
             if png.len() > (proto::MAX_SHOT_LINE_BYTES - 2048) / 4 * 3 {
@@ -137,22 +137,30 @@ impl WindowFrames {
             desktop::window_pointer(x, y, desktop::WindowPointer::Move)?;
             stable()?;
             let mut pos = Point::default();
-            if unsafe { GetCursorPos(&mut pos) } == 0
-                || (pos.x, pos.y) != (x, y)
+            if unsafe { GetCursorPos(&mut pos) } == 0 {
+                window_error("window_get_cursor_position");
+                return Err("POINTER_CHANGED".into());
+            }
+            if (pos.x, pos.y) != (x, y)
                 || unsafe { GetAsyncKeyState(1) } < 0
                 || !valid()
                 || !p.matches(&target, focus, point, &c.text, &c.key)
             {
                 return Err("POINTER_CHANGED".into());
             }
-            state.click_once(target.clone())?;
+            state.click_once(target.clone(), &c.id)?;
         } else if method == "restore" {
-            if unsafe { IsIconic(h) } == 0 || unsafe { ShowWindowAsync(h, 9) } == 0 {
+            if unsafe { IsIconic(h) } == 0 {
+                return Err("RESTORE_DENIED".into());
+            }
+            if unsafe { ShowWindowAsync(h, 9) } == 0 {
+                report_window_check_result("window_restore_dispatch", 0);
                 return Err("RESTORE_DENIED".into());
             }
         } else {
             target.verify_mode(true)?;
             if focus != h && unsafe { SetForegroundWindow(h) } == 0 {
+                report_window_check_result("window_foreground_dispatch", 0);
                 return Err("FOREGROUND_DENIED".into());
             }
         }

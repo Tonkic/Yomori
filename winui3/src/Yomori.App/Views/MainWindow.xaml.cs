@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI;
@@ -108,7 +109,8 @@ public sealed partial class MainWindow : Window
 
         // 记忆上次窗口大小：先把上次记下的位置/尺寸恢复到当前显示器工作区内，
         // 之后再监听变化持续记录（恢复过程本身不触发写盘，注册顺序即是这个意思）。
-        RestoreWindowPlacement(requireFullyVisible: needsInitialization);
+        try { RestoreWindowPlacement(); }
+        catch (Exception error) { FailureLog.Write("window.restore-placement", error); }
 
         _placementSaveTimer = DispatcherQueue.CreateTimer();
         _placementSaveTimer.Interval = TimeSpan.FromMilliseconds(PlacementSaveDebounceMs);
@@ -141,9 +143,9 @@ public sealed partial class MainWindow : Window
                 TitleBarLogo.Source = new BitmapImage(new Uri(logoPath, UriKind.Absolute));
             }
         }
-        catch
+        catch (Exception error)
         {
-            // 图标缺失不应阻止启动
+            FailureLog.Write("window.load-branding", error, level: FailureLog.Level.Warning);
         }
 
         VM.ShutdownPromptRequested += OnShutdownPromptRequested;
@@ -170,13 +172,17 @@ public sealed partial class MainWindow : Window
         // 否则非后台线程会拖住进程退出）
         Closed += (_, _) =>
         {
+            Interlocked.Increment(ref _wallpaperRequestVersion);
+            var correlation = Guid.NewGuid().ToString("N")[..12];
             TryFlushAutoSave();
+            StopNotificationBell(correlation);
             GlassEffectSettings.LevelChanged -= OnGlassLevelChanged;
-            GlassEffectSettings.FlushSave();
+            RunWindowCleanup("window.save-glass-settings", GlassEffectSettings.FlushSave, correlation);
 
             // 关窗时把最后一次几何同步写掉：防抖定时器很可能还来不及触发
             _placementSaveTimer.Stop();
-            PersistWindowPlacement();
+            RunWindowCleanup("window.save-final-placement", PersistWindowPlacement, correlation);
+            VM.FlushWindowPreferences();
 
             // 托盘图标必须在进程结束前摘掉：NIM_DELETE 没跑的话，
             // 通知区域会留一个点不动的僵尸图标，直到用户把鼠标划过去才消失。
@@ -189,14 +195,17 @@ public sealed partial class MainWindow : Window
             _errorBadgeFlashTimer?.Stop();
             _errorBadgeFlashTimer = null;
 
-            _tray?.Dispose();
+            RunWindowCleanup("window.dispose-tray", () => _tray?.Dispose(), correlation);
             _tray = null;
 
-            App.McpServer?.Dispose();
-            MstscaxCaptureWindow.CloseAll();
-            VM.DisposeEmbedClient();
-            VM.DisposeAllMstscaxSurfaces();
-            VM.DisposeAgentSessions();
+            _captionColorFailures.End(recovered: false);
+            _passthroughFailures.End(recovered: false);
+            _bellAnimationFailures.End(recovered: false);
+            RunWindowCleanup("window.dispose-mcp", () => App.McpServer?.Dispose(), correlation);
+            RunWindowCleanup("window.close-mstscax-capture", MstscaxCaptureWindow.CloseAll, correlation);
+            RunWindowCleanup("window.dispose-embedded-client", VM.DisposeEmbedClient, correlation);
+            RunWindowCleanup("window.dispose-mstscax-surfaces", VM.DisposeAllMstscaxSurfaces, correlation);
+            RunWindowCleanup("window.dispose-agent-sessions", VM.DisposeAgentSessions, correlation);
         };
 
         if (Content is FrameworkElement root)
@@ -222,7 +231,7 @@ public sealed partial class MainWindow : Window
         HeaderRightCluster.SizeChanged += (_, _) => RefreshTitleBarPassthroughRegions();
 
         // 启动时异步解码唯一一张跨窗壁纸（限宽 1366px，无多图缓存）
-        _ = UpdateWindowWallpaperAsync();
+        _ = UpdateWindowWallpaperAsync(DispatcherQueue, (VM.Config.HomeBannerPath ?? string.Empty).Trim(), persistSelection: false);
 
         _errorBadgeFlashTimer = DispatcherQueue.CreateTimer();
         _errorBadgeFlashTimer.Interval = TimeSpan.FromMilliseconds(700);
@@ -258,10 +267,12 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private const int WallpaperDecodeWidth = 1366;
 
+    private readonly FailureLog.RepeatedFailure _captionColorFailures = new("window.caption-colors");
+    private readonly FailureLog.RepeatedFailure _passthroughFailures = new("window.title-bar-passthrough");
+    private readonly FailureLog.RepeatedFailure _bellAnimationFailures = new("window.notification-animation");
     private static string? _lastRandomWallpaper;
     private long _wallpaperRequestVersion;
     private bool _hasWindowWallpaper;
-    private string _loadedWallpaperStamp = string.Empty;
 
     public bool HasWindowWallpaper => _hasWindowWallpaper;
 
@@ -273,142 +284,181 @@ public sealed partial class MainWindow : Window
 
     private static string WallpaperFolder => Path.Combine(AppPaths.AssetsDir, "home_banners");
 
-    public async Task UpdateWindowWallpaperAsync(bool forceRandomShuffle = false)
+    private async Task<bool> UpdateWindowWallpaperAsync(DispatcherQueue queue, string selection, bool persistSelection,
+        string? correlation = null)
     {
         var generation = Interlocked.Increment(ref _wallpaperRequestVersion);
+        correlation ??= Guid.NewGuid().ToString("N")[..12];
+        var stage = "window.wallpaper-select";
+        var failure = "无法选择壁纸。";
         try
         {
-            var configured = (VM.Config.HomeBannerPath ?? string.Empty).Trim();
-            var pinned = !forceRandomShuffle && configured.Length > 0 && File.Exists(configured);
-            string? path = pinned
-                ? configured
-                : HomeBannerPicker.PickRandom(WallpaperFolder, _lastRandomWallpaper);
-
-            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            var avoid = _lastRandomWallpaper;
+            var pinned = selection.Length > 0;
+            var usePinned = pinned && (persistSelection || CanReadPinnedWallpaper(selection, correlation));
+            string? path = usePinned ? selection : null;
+            if (!usePinned)
             {
-                ApplyWindowWallpaper(null, string.Empty, generation);
-                return;
-            }
-
-            if (!pinned)
-            {
-                _lastRandomWallpaper = path;
-            }
-
-            var info = new FileInfo(path);
-            if (info.Length <= 0 || info.Length > MaxWallpaperBytes)
-            {
-                ApplyWindowWallpaper(null, string.Empty, generation);
-                return;
-            }
-
-            var stamp = $"{Path.GetFullPath(path)}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
-            if (!forceRandomShuffle && _hasWindowWallpaper && string.Equals(stamp, _loadedWallpaperStamp, StringComparison.Ordinal))
-            {
-                return;
-            }
-
-            var bytes = await File.ReadAllBytesAsync(path);
-            if (generation != Interlocked.Read(ref _wallpaperRequestVersion))
-            {
-                return;
-            }
-
-            var bitmap = await DecodeSingleWallpaperOnUiAsync(bytes);
-            bytes = Array.Empty<byte>();
-            if (generation != Interlocked.Read(ref _wallpaperRequestVersion))
-            {
-                return;
-            }
-
-            ApplyWindowWallpaper(bitmap, stamp, generation);
-
-            // 及时回收临时文件字节缓冲，避免 PNG 原字节滞留托管堆
-            GC.Collect(1, GCCollectionMode.Optimized, blocking: false);
-        }
-        catch
-        {
-            if (generation == Interlocked.Read(ref _wallpaperRequestVersion))
-            {
-                ApplyWindowWallpaper(null, string.Empty, generation);
-            }
-        }
-    }
-
-    private Task<BitmapImage> DecodeSingleWallpaperOnUiAsync(byte[] bytes)
-    {
-        var tcs = new TaskCompletionSource<BitmapImage>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        async void DecodeCore()
-        {
-            try
-            {
-                var bmp = new BitmapImage
+                var catalog = await Task.Run(() => HomeBannerPicker.ReadCatalog(WallpaperFolder, correlation)).ConfigureAwait(false);
+                if (generation != Interlocked.Read(ref _wallpaperRequestVersion)) return false;
+                path = HomeBannerPicker.PickRandomImage(catalog.Images, avoid);
+                if (path is null)
                 {
-                    DecodePixelType = DecodePixelType.Physical,
-                    DecodePixelWidth = WallpaperDecodeWidth,
-                };
-                using var stream = new InMemoryRandomAccessStream();
-                using (var writer = new DataWriter(stream))
-                {
-                    writer.WriteBytes(bytes);
-                    await writer.StoreAsync();
-                    await writer.FlushAsync();
-                    writer.DetachStream();
+                    failure = catalog.State switch
+                    {
+                        HomeBannerPicker.CatalogState.Missing => "找不到壁纸图库目录。",
+                        HomeBannerPicker.CatalogState.Failed => "无法读取壁纸图库，请检查目录和权限。",
+                        _ => "壁纸图库里没有支持的图片。",
+                    };
+                    if (persistSelection || pinned)
+                        FailureLog.Write("window.wallpaper-no-candidate", correlation: correlation, code: (int)catalog.State,
+                            level: FailureLog.Level.Warning);
+                    if (persistSelection) await ReportWallpaperCommandFailureAsync(queue, generation, failure, correlation).ConfigureAwait(false);
+                    return false;
                 }
-                stream.Seek(0);
-                await bmp.SetSourceAsync(stream);
-                tcs.TrySetResult(bmp);
             }
-            catch (Exception ex)
+
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            stage = "window.wallpaper-open";
+            failure = "无法读取所选壁纸，请检查文件和权限。";
+            byte[]? bytes = null;
+            await using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                bufferSize: 64 * 1024, options: FileOptions.Asynchronous | FileOptions.SequentialScan))
             {
-                tcs.TrySetException(ex);
+                var length = stream.Length;
+                if (length > 0 && length <= MaxWallpaperBytes)
+                {
+                    stage = "window.wallpaper-read";
+                    bytes = new byte[(int)length];
+                    await stream.ReadExactlyAsync(bytes).ConfigureAwait(false);
+                }
             }
-        }
+            if (bytes is null)
+            {
+                FailureLog.Write("window.wallpaper-size-rejected", correlation: correlation, level: FailureLog.Level.Warning);
+                if (persistSelection)
+                    await ReportWallpaperCommandFailureAsync(queue, generation, "壁纸文件为空或超过 32 MB。", correlation).ConfigureAwait(false);
+                return false;
+            }
 
-        if (DispatcherQueue.HasThreadAccess)
-        {
-            DecodeCore();
-        }
-        else if (!DispatcherQueue.TryEnqueue(DecodeCore))
-        {
-            tcs.TrySetCanceled();
-        }
+            if (generation != Interlocked.Read(ref _wallpaperRequestVersion)) return false;
+            stage = "window.wallpaper-decode";
+            failure = "无法解码所选壁纸，请检查图片格式或换一张再试。";
+            var bitmap = await DecodeWallpaperAsync(queue, bytes, generation, correlation).ConfigureAwait(false);
+            if (bitmap is null) return false;
 
-        return tcs.Task;
+            stage = "window.wallpaper-apply";
+            failure = "壁纸解码完成，但未能在主窗口显示。";
+            var applied = await DispatchWallpaperAsync(queue, correlation, () =>
+            {
+                if (generation != Interlocked.Read(ref _wallpaperRequestVersion)) return false;
+                if (persistSelection && !VM.SaveHomeBanner(selection, correlation)) return false;
+                ApplyWindowWallpaper(bitmap, correlation);
+                if (!usePinned) _lastRandomWallpaper = path;
+                return true;
+            }).ConfigureAwait(false);
+
+            if (!applied && persistSelection)
+                await ReportWallpaperCommandFailureAsync(queue, generation,
+                    "无法保存壁纸设置，请检查配置文件的权限或占用。", correlation).ConfigureAwait(false);
+            return applied;
+        }
+        catch (Exception error)
+        {
+            FailureLog.Write(stage, error, correlation);
+            if (persistSelection) await ReportWallpaperCommandFailureAsync(queue, generation, failure, correlation).ConfigureAwait(false);
+            return false;
+        }
     }
 
-    private void ApplyWindowWallpaper(BitmapImage? bitmap, string stamp, long generation)
+    private static bool CanReadPinnedWallpaper(string path, string correlation)
     {
-        if (!DispatcherQueue.HasThreadAccess)
+        try
         {
-            DispatcherQueue.TryEnqueue(() => ApplyWindowWallpaper(bitmap, stamp, generation));
-            return;
+            if ((File.GetAttributes(path) & FileAttributes.Directory) == 0) return true;
+            FailureLog.Write("window.wallpaper-pinned-is-directory", correlation: correlation, level: FailureLog.Level.Warning);
         }
-
-        if (generation != Interlocked.Read(ref _wallpaperRequestVersion))
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
-            return;
+            FailureLog.Write("window.wallpaper-pinned-unavailable", error, correlation, level: FailureLog.Level.Warning);
         }
+        return false;
+    }
 
-        // 先断旧引用再挂新位图，确保始终最多驻留 1 份解码表面
-        WindowWallpaperImage.Source = null;
-        _loadedWallpaperStamp = stamp;
-        _hasWindowWallpaper = bitmap is not null;
-
-        if (bitmap is not null)
+    private async Task<BitmapImage?> DecodeWallpaperAsync(DispatcherQueue queue, byte[] bytes, long generation, string correlation)
+    {
+        using var stream = new InMemoryRandomAccessStream();
+        using (var writer = new DataWriter(stream))
         {
-            WindowWallpaperImage.Source = bitmap;
-            WindowWallpaperImage.Visibility = Visibility.Visible;
+            writer.WriteBytes(bytes);
+            if (await writer.StoreAsync() != bytes.Length || !await writer.FlushAsync())
+                throw new IOException("壁纸解码的内存流未完整写入。");
+            writer.DetachStream();
         }
-        else
-        {
-            WindowWallpaperImage.Visibility = Visibility.Collapsed;
-        }
+        stream.Seek(0);
 
-        SyncWallpaperVeilAndRunBar();
-        ApplyBackdrop();
-        WallpaperStateChanged?.Invoke(this, EventArgs.Empty);
+        var decode = await DispatchWallpaperAsync<(BitmapImage? Image, Windows.Foundation.IAsyncAction? Action)>(queue, correlation, () =>
+        {
+            if (generation != Interlocked.Read(ref _wallpaperRequestVersion)) return default;
+            var image = new BitmapImage { DecodePixelType = DecodePixelType.Physical, DecodePixelWidth = WallpaperDecodeWidth };
+            return (Image: image, Action: image.SetSourceAsync(stream));
+        }).ConfigureAwait(false);
+        if (decode.Action is null) return null;
+        await decode.Action;
+        return decode.Image;
+    }
+
+    private static Task<T> DispatchWallpaperAsync<T>(DispatcherQueue queue, string correlation, Func<T> action)
+    {
+        var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (queue.HasThreadAccess) Run();
+        else if (!queue.TryEnqueue(Run))
+        {
+            FailureLog.Write("window.wallpaper-dispatch-rejected", correlation: correlation, level: FailureLog.Level.Warning);
+            completion.TrySetException(new InvalidOperationException("壁纸操作未能投递到 UI 线程。"));
+        }
+        return completion.Task;
+
+        void Run()
+        {
+            try { completion.TrySetResult(action()); }
+            catch (Exception error) { completion.TrySetException(error); }
+        }
+    }
+
+    private async Task ReportWallpaperCommandFailureAsync(DispatcherQueue queue, long generation, string message, string correlation)
+    {
+        try
+        {
+            await DispatchWallpaperAsync<Task>(queue, correlation, () =>
+            {
+                if (generation != Interlocked.Read(ref _wallpaperRequestVersion)) return Task.CompletedTask;
+                var detail = $"{message} 诊断编号 {correlation}。";
+                VM.AppendLog(detail);
+                return DialogHelper.ShowMessageAsync("壁纸操作失败", detail);
+            }).Unwrap().ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            FailureLog.Write("window.wallpaper-failure-feedback", error, correlation);
+        }
+    }
+
+    private void ApplyWindowWallpaper(BitmapImage bitmap, string correlation)
+    {
+        WindowWallpaperImage.Source = bitmap;
+        WindowWallpaperImage.Visibility = Visibility.Visible;
+        _hasWindowWallpaper = true;
+        try { SyncWallpaperVeilAndRunBar(); }
+        catch (Exception error) { FailureLog.Write("window.wallpaper-sync-veil", error, correlation); }
+        try { ApplyBackdrop(); }
+        catch (Exception error) { FailureLog.Write("window.wallpaper-sync-backdrop", error, correlation); }
+        if (WallpaperStateChanged is not { } observers) return;
+        foreach (EventHandler observer in observers.GetInvocationList())
+        {
+            try { observer(this, EventArgs.Empty); }
+            catch (Exception error) { FailureLog.Write("window.wallpaper-state-observer", error, correlation); }
+        }
     }
 
     private void SyncWallpaperVeilAndRunBar()
@@ -450,10 +500,11 @@ public sealed partial class MainWindow : Window
             tb.ButtonHoverBackgroundColor = lightForeground
                 ? Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF)
                 : Color.FromArgb(0x18, 0x0F, 0x17, 0x2A);
+            _captionColorFailures.End(recovered: true);
         }
-        catch
+        catch (Exception error)
         {
-            // 无窗口句柄或自定义标题栏不支持时静默跳过
+            _captionColorFailures.Report(error);
         }
     }
 
@@ -478,10 +529,11 @@ public sealed partial class MainWindow : Window
 
             var nonClient = InputNonClientPointerSource.GetForWindowId(AppWindow.Id);
             nonClient.SetRegionRects(NonClientRegionKind.Passthrough, rects.ToArray());
+            _passthroughFailures.End(recovered: true);
         }
-        catch
+        catch (Exception error)
         {
-            // 早期尚未附着窗口时跳过，Loaded / SizeChanged 会再次补齐
+            _passthroughFailures.Report(error);
         }
     }
 
@@ -501,39 +553,35 @@ public sealed partial class MainWindow : Window
             (int)Math.Ceiling(bounds.Height * scale)));
     }
 
-    public async Task ShuffleWallpaperAsync()
+    public Task<bool> ShuffleWallpaperAsync() =>
+        UpdateWindowWallpaperAsync(DispatcherQueue, string.Empty, persistSelection: true);
+
+    public async Task<bool> PickPinnedWallpaperAsync()
     {
-        if (!string.IsNullOrWhiteSpace(VM.Config.HomeBannerPath))
+        var queue = DispatcherQueue;
+        var generation = Interlocked.Read(ref _wallpaperRequestVersion);
+        var correlation = Guid.NewGuid().ToString("N")[..12];
+        try
         {
-            VM.SaveHomeBanner(string.Empty);
+            var path = await DialogHelper.PickOpenFileAsync(
+                ("图片", ".png"),
+                ("图片", ".jpg"),
+                ("图片", ".jpeg"),
+                ("图片", ".bmp"),
+                ("图片", ".gif"),
+                ("图片", ".webp"));
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            return await UpdateWindowWallpaperAsync(queue, path.Trim(), persistSelection: true, correlation: correlation).ConfigureAwait(false);
         }
-        await UpdateWindowWallpaperAsync(forceRandomShuffle: true);
-    }
-
-    public async Task PickPinnedWallpaperAsync()
-    {
-        var path = await DialogHelper.PickOpenFileAsync(
-            ("图片", ".png"),
-            ("图片", ".jpg"),
-            ("图片", ".jpeg"),
-            ("图片", ".bmp"),
-            ("图片", ".gif"),
-            ("图片", ".webp"));
-
-        if (string.IsNullOrWhiteSpace(path))
+        catch (Exception error)
         {
-            return;
+            FailureLog.Write("window.wallpaper-pick-file", error, correlation);
+            await ReportWallpaperCommandFailureAsync(queue, generation, "未能打开壁纸文件选择器。", correlation).ConfigureAwait(false);
+            return false;
         }
-
-        VM.SaveHomeBanner(path);
-        await UpdateWindowWallpaperAsync();
     }
 
-    public async Task RestoreRandomWallpaperAsync()
-    {
-        VM.SaveHomeBanner(string.Empty);
-        await UpdateWindowWallpaperAsync(forceRandomShuffle: true);
-    }
+    public Task<bool> RestoreRandomWallpaperAsync() => ShuffleWallpaperAsync();
 
     public void OpenWallpaperFolder() => VM.OpenDirectory(WallpaperFolder);
 
@@ -676,7 +724,7 @@ public sealed partial class MainWindow : Window
     /// <summary>
     /// 按 config.json 里记录的几何恢复窗口；首次运行（没记录过）则用默认尺寸并在主屏居中。
     /// </summary>
-    private void RestoreWindowPlacement(bool requireFullyVisible)
+    private void RestoreWindowPlacement()
     {
         var saved = VM.Config.Window;
 
@@ -690,6 +738,11 @@ public sealed partial class MainWindow : Window
         }
 
         var work = GetScreenWorkArea(area);
+        if ((work.Width <= 0 || work.Height <= 0) && saved.X is not null && saved.Y is not null)
+        {
+            work = GetNearestScreenWorkArea(saved.X.Value, saved.Y.Value);
+        }
+
         if (work.Width <= 0 || work.Height <= 0)
         {
             work = GetScreenWorkArea(DisplayArea.Primary);
@@ -698,8 +751,12 @@ public sealed partial class MainWindow : Window
         if (work.Width > 0 && work.Height > 0)
         {
             var placement = WindowPlacement.Resolve(
-                saved.X, saved.Y, saved.Width, saved.Height, work, requireFullyVisible);
+                saved.X, saved.Y, saved.Width, saved.Height, work);
             AppWindow.MoveAndResize(new RectInt32(placement.X, placement.Y, placement.Width, placement.Height));
+        }
+        else
+        {
+            FailureLog.Write("window.restore-no-work-area", level: FailureLog.Level.Warning);
         }
 
         if (AppWindow.Presenter is not OverlappedPresenter presenter)
@@ -737,6 +794,64 @@ public sealed partial class MainWindow : Window
         // WorkArea 的原点相对显示器，窗口位置使用虚拟桌面的屏幕坐标。
         return new WindowPlacement.Bounds(outer.X + work.X, outer.Y + work.Y, work.Width, work.Height);
     }
+
+    private static WindowPlacement.Bounds GetNearestScreenWorkArea(int x, int y)
+    {
+        var monitor = MonitorFromPoint(new POINT { X = x, Y = y }, MonitorDefaultToNearest);
+        if (monitor == IntPtr.Zero)
+        {
+            return default;
+        }
+
+        var info = new MONITORINFO { Size = Marshal.SizeOf<MONITORINFO>() };
+        if (!GetMonitorInfoW(monitor, ref info))
+        {
+            return default;
+        }
+
+        var work = info.Work;
+        return new WindowPlacement.Bounds(
+            work.Left,
+            work.Top,
+            work.Right - work.Left,
+            work.Bottom - work.Top);
+    }
+
+    private const uint MonitorDefaultToNearest = 2;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT
+    {
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MONITORINFO
+    {
+        public int Size;
+        public RECT Monitor;
+        public RECT Work;
+        public uint Flags;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromPoint(POINT point, uint flags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetMonitorInfoW(IntPtr monitor, ref MONITORINFO info);
 
     /// <summary>
     /// 按窗口当前实际状态同步内嵌画面的遮挡闸门。幂等，所有窗口状态入口都调它。
@@ -865,9 +980,9 @@ public sealed partial class MainWindow : Window
                     return;
             }
         }
-        catch
+        catch (Exception error)
         {
-            // 记窗口几何失败不该影响用户操作
+            FailureLog.Write("window.capture-placement", error);
         }
     }
 
@@ -886,6 +1001,7 @@ public sealed partial class MainWindow : Window
     {
         if (_exiting || _systemShuttingDown)
         {
+            StopNotificationBell(Guid.NewGuid().ToString("N")[..12]);
             if (ContentFrame.Content is RdpMultiViewPage multiView)
                 multiView.CloseCellFullScreens();
             // 系统关机/注销不会再走 RequestExit，自动保存的去抖窗口里的改动只能在这里落盘
@@ -897,7 +1013,8 @@ public sealed partial class MainWindow : Window
 
         // 先退掉 mstscax 的全屏：主窗口带着 FullScreen presenter 弹确认框，
         // 对话框会显示异常 —— 用户看到的就是「点了关闭没反应」。
-        MstscaxFullScreenCoordinator.ExitActive();
+        try { MstscaxFullScreenCoordinator.ExitActive(); }
+        catch (Exception error) { FailureLog.Write("window.close-exit-fullscreen", error); }
 
         // 弹窗已经开着时用户又点了一次关闭（或连点）：直接忽略这次，别再排一个
         if (_closeDialogOpen)
@@ -957,8 +1074,11 @@ public sealed partial class MainWindow : Window
         {
             // 关闭路径出错最糟的表现就是「点了没反应」—— 用户只能强杀，然后可能带出一堆副作用。
             // 这里的兜底是收进状态栏，让程序至少有一个明确的去处。
-            try { VM.AppendLog($"[关闭] 处理失败：{ex.GetType().Name}: {ex.Message}"); } catch { }
-            try { HideToTray(); } catch { }
+            FailureLog.Write("window.close", ex);
+            try { VM.AppendLog($"[关闭] 处理失败：{ex.GetType().Name}: {ex.Message}"); }
+            catch (Exception error) { FailureLog.Write("window.close-business-log", error); }
+            try { HideToTray(); }
+            catch (Exception error) { FailureLog.Write("window.close-hide-tray", error); }
         }
         finally
         {
@@ -990,6 +1110,7 @@ public sealed partial class MainWindow : Window
             return true;
         }
 
+        _tray?.Dispose();
         var iconPath = Path.Combine(AppPaths.AssetsDir, "icon.ico");
         var tray = new TrayIcon(iconPath);
 
@@ -1001,6 +1122,11 @@ public sealed partial class MainWindow : Window
             NavigateTo("settings");
         };
         tray.StartStopRequested += (_, _) => OnTrayStartStop();
+        tray.RegistrationLost += (_, _) =>
+        {
+            if (!_hiddenToTray) return;
+            RestoreFromTray();
+        };
 
         // 系统关机/注销：这个标记必须由托盘窗口的 WM_QUERYENDSESSION 置位，
         // 因为 WinUI 的窗口没有可挂钩的 WndProc。
@@ -1018,7 +1144,7 @@ public sealed partial class MainWindow : Window
         tray.Dispose();
         _tray = null;
 
-        VM.AppendLog($"⚠ 无法创建状态栏图标，本次改为最小化到任务栏：{reason}");
+        VM.AppendLog($"⚠ 无法创建状态栏图标，本次改为最小化到任务栏：{reason}。诊断编号 {tray.DiagnosticId}。");
         return false;
     }
 
@@ -1046,11 +1172,7 @@ public sealed partial class MainWindow : Window
         if (!EnsureTray())
         {
             // 托盘不可用时的退路：最小化。至少用户还能从任务栏点回来。
-            if (AppWindow.Presenter is OverlappedPresenter presenter)
-            {
-                presenter.Minimize();
-            }
-
+            TryMinimizeToTaskbar();
             return;
         }
 
@@ -1068,7 +1190,16 @@ public sealed partial class MainWindow : Window
         // 若置位晚于 Hide，那一拍会把「已隐藏」误判成可见，把刚停的呈现又打开，
         // 隐藏期间继续 Present，工作集裁剪就失效了（2026-11-08）。
         _hiddenToTray = true;
-        AppWindow.Hide();
+        try { AppWindow.Hide(); }
+        catch (Exception error)
+        {
+            FailureLog.Write("window.hide-to-tray", error, _tray?.DiagnosticId);
+            _hiddenToTray = false;
+            ResumeSurfaceRefresh();
+            TryMinimizeToTaskbar();
+            SyncOcclusionGate();
+            return;
+        }
         SyncOcclusionGate();
 
         UpdateTrayState();
@@ -1078,6 +1209,16 @@ public sealed partial class MainWindow : Window
             _trayHintShown = true;
             NotificationService.Show("已收进状态栏", "任务仍在继续。双击状态栏里的Yomori图标可以回到主界面。");
         }
+    }
+
+    private void TryMinimizeToTaskbar()
+    {
+        try
+        {
+            if (AppWindow.Presenter is OverlappedPresenter presenter) presenter.Minimize();
+            else FailureLog.Write("window.minimize-presenter-unavailable", level: FailureLog.Level.Warning);
+        }
+        catch (Exception error) { FailureLog.Write("window.minimize-to-taskbar", error); }
     }
 
     /// <summary>
@@ -1098,12 +1239,20 @@ public sealed partial class MainWindow : Window
 
         _hiddenToTray = false;
 
-        AppWindow.Show();
-
-        if (_wasMaximizedBeforeHide && AppWindow.Presenter is OverlappedPresenter presenter)
+        try { AppWindow.Show(); }
+        catch (Exception error)
         {
-            presenter.Maximize();
+            _hiddenToTray = true;
+            FailureLog.Write("window.show-from-tray", error, _tray?.DiagnosticId);
+            return;
         }
+
+        try
+        {
+            if (_wasMaximizedBeforeHide && AppWindow.Presenter is OverlappedPresenter presenter)
+                presenter.Maximize();
+        }
+        catch (Exception error) { FailureLog.Write("window.restore-maximized", error, _tray?.DiagnosticId); }
 
         ClampWindowIntoView();
         ResumeSurfaceRefresh();
@@ -1125,27 +1274,33 @@ public sealed partial class MainWindow : Window
             }
 
             var hwnd = WindowHelper.GetHwnd(this);
-            if (hwnd != IntPtr.Zero)
-            {
-                TrayNative.SetForegroundWindow(hwnd);
-            }
+            if (hwnd != IntPtr.Zero && !TrayNative.SetForegroundWindow(hwnd))
+                FailureLog.Write("window.foreground-denied", correlation: _tray?.DiagnosticId, level: FailureLog.Level.Warning);
 
             Activate();
         }
-        catch
+        catch (Exception error)
         {
-            // 抢焦点失败无所谓
+            FailureLog.Write("window.activate", error, _tray?.DiagnosticId);
         }
 
         // 放在 try/catch 外：即便抢焦点抛异常被吞，闸门也必须按当前状态同步一次。
         SyncOcclusionGate();
     }
 
-    /// <summary>把窗口钳制回某个显示器的可见区域内（复用 WindowPlacement 的"标题栏至少露出"规则）。</summary>
+    /// <summary>把窗口完整钳制回某个显示器的工作区内。</summary>
     private void ClampWindowIntoView()
     {
         try
         {
+            // 最小化窗口的 AppWindow.Position 是任务栏按钮处的伪坐标（约 -32000）。
+            // 此时钳制会把还原位置改到屏幕中央，还会覆盖系统自己的还原过程。
+            if (AppWindow.Presenter is OverlappedPresenter presenter &&
+                (presenter.State == OverlappedPresenterState.Minimized || IsIconic(NativeHandle)))
+            {
+                return;
+            }
+
             var position = AppWindow.Position;
             var size = AppWindow.Size;
 
@@ -1156,6 +1311,12 @@ public sealed partial class MainWindow : Window
             var work = GetScreenWorkArea(area);
             if (work.Width <= 0 || work.Height <= 0)
             {
+                work = GetNearestScreenWorkArea(position.X, position.Y);
+            }
+
+            if (work.Width <= 0 || work.Height <= 0)
+            {
+                FailureLog.Write("window.clamp-no-work-area", correlation: _tray?.DiagnosticId, level: FailureLog.Level.Warning);
                 return;
             }
 
@@ -1172,9 +1333,9 @@ public sealed partial class MainWindow : Window
                 AppWindow.MoveAndResize(new RectInt32(placement.X, placement.Y, placement.Width, placement.Height));
             }
         }
-        catch
+        catch (Exception error)
         {
-            // 几何修正失败不该阻断恢复窗口
+            FailureLog.Write("window.clamp-placement", error, _tray?.DiagnosticId);
         }
     }
 
@@ -1187,9 +1348,9 @@ public sealed partial class MainWindow : Window
                 page.SuspendRefresh();
             }
         }
-        catch
+        catch (Exception error)
         {
-            // 停不下重排也得继续隐藏窗口
+            FailureLog.Write("window.suspend-surface-refresh", error, _tray?.DiagnosticId);
         }
     }
 
@@ -1202,9 +1363,9 @@ public sealed partial class MainWindow : Window
                 page.ResumeRefresh();
             }
         }
-        catch
+        catch (Exception error)
         {
-            // 重排失败不该让"恢复窗口"这一步整个失败
+            FailureLog.Write("window.resume-surface-refresh", error, _tray?.DiagnosticId);
         }
     }
 
@@ -1215,7 +1376,9 @@ public sealed partial class MainWindow : Window
     /// 典型受害者是"任务完成后自动退出"（否则用户每次都会看到一个莫名其妙的"关闭Yomori？"）。
     /// 这里先置 <see cref="_exiting"/>，让 <see cref="OnAppWindowClosing"/> 直接放行。</para>
     /// </summary>
-    public void RequestExit()
+    public void RequestExit() => RequestExit(diagnosticCorrelation: null);
+
+    internal void RequestExit(string? diagnosticCorrelation)
     {
         if (_exiting)
         {
@@ -1223,6 +1386,9 @@ public sealed partial class MainWindow : Window
         }
 
         _exiting = true;
+        var correlation = diagnosticCorrelation ?? Guid.NewGuid().ToString("N")[..12];
+        Services.TelemetryService.FinalizeSession();
+        StopNotificationBell(correlation);
 
         // 自动保存走 600 毫秒去抖，这个窗口期内关程序会把最近的改动一起带走 —— 先落盘。
         // 放在最前面：后面几步（摘托盘、关窗口）任何一步抛异常都不该让改动留在内存里。
@@ -1230,49 +1396,35 @@ public sealed partial class MainWindow : Window
 
         // 退出流程一开始就掐掉「切回主控会话」的排队请求：再等窗口 Closed 才处理，
         // 切换命令可能已经和关闭时序抢在一起了。
-        try
-        {
-            App.ViewModel?.SuppressControllerSessionReturn();
-        }
-        catch
-        {
-            // 退出路径不因为这一步失败而中断
-        }
+        RunWindowCleanup("window.cancel-controller-return", () => App.ViewModel?.SuppressControllerSessionReturn(), correlation);
 
-        _autoExitTimer?.Stop();
+        RunWindowCleanup("window.stop-auto-exit-timer", () => _autoExitTimer?.Stop(), correlation);
         _autoExitTimer = null;
 
-        try
-        {
-            PersistWindowPlacement();
-        }
-        catch
-        {
-            // 几何记不住也得退
-        }
-
-        try
-        {
-            _tray?.Dispose();
-        }
-        catch
-        {
-            // 图标摘不掉也得退（进程结束时系统会清）
-        }
+        RunWindowCleanup("window.save-final-placement", PersistWindowPlacement, correlation);
+        RunWindowCleanup("window.flush-final-preferences", VM.FlushWindowPreferences, correlation);
+        RunWindowCleanup("window.dispose-tray", () => _tray?.Dispose(), correlation);
 
         _tray = null;
 
-        try
+        RunWindowCleanup("window.close-cell-fullscreens", () =>
         {
             if (ContentFrame.Content is RdpMultiViewPage multiView)
                 multiView.CloseCellFullScreens();
-            Close();
-        }
-        catch
+        }, correlation);
+        try { Close(); }
+        catch (Exception error)
         {
-            DiagnosticRun.Finish();
+            FailureLog.Write("window.force-exit-after-close-failed", error, correlation);
+            RunWindowCleanup("window.finish-diagnostic-run", () => DiagnosticRun.Finish(), correlation);
             Environment.Exit(0);
         }
+    }
+
+    private static void RunWindowCleanup(string operation, Action action, string correlation)
+    {
+        try { action(); }
+        catch (Exception error) { FailureLog.Write(operation, error, correlation); }
     }
 
     /// <summary>
@@ -1286,7 +1438,8 @@ public sealed partial class MainWindow : Window
     {
         if (!DispatcherQueue.HasThreadAccess)
         {
-            DispatcherQueue.TryEnqueue(() => OnGlassLevelChanged(level));
+            if (!DispatcherQueue.TryEnqueue(() => OnGlassLevelChanged(level)))
+                FailureLog.Write("window.glass-dispatch-rejected", level: FailureLog.Level.Warning);
             return;
         }
 
@@ -1308,9 +1461,9 @@ public sealed partial class MainWindow : Window
 
             VM.FlushAutoSave();
         }
-        catch
+        catch (Exception error)
         {
-            // 退出或切页不因为落盘失败而中断
+            FailureLog.Write("config.flush-on-window-transition", error);
         }
     }
 
@@ -1401,6 +1554,8 @@ public sealed partial class MainWindow : Window
     /// <summary>铃铛的 2 秒计时器。<b>必须是字段</b>，局部变量会被 GC 回收且不报错。</summary>
     private DispatcherQueueTimer? _bellTimer;
 
+    private bool _notificationBellStopped;
+
     /// <summary>摇动动画。<b>必须是字段</b>：Storyboard 只存局部变量时可能播到一半被回收。</summary>
     private Storyboard? _bellShake;
 
@@ -1416,7 +1571,7 @@ public sealed partial class MainWindow : Window
         _bellTimer.IsRepeating = true;
         _bellTimer.Tick += (_, _) =>
         {
-            if (VM.HasUnreadNotifications && !_notifyFlyoutOpen)
+            if (!_notificationBellStopped && VM.HasUnreadNotifications && !_notifyFlyoutOpen)
             {
                 PlayBellShake();
             }
@@ -1453,24 +1608,37 @@ public sealed partial class MainWindow : Window
 
     private void PlayBellShake()
     {
-        if (_bellShake is null)
+        if (_notificationBellStopped || _exiting || _systemShuttingDown || _bellShake is null)
         {
             return;
         }
 
         // HoldEnd 会让动画结束后继续压住 Angle：先 Stop 再显式归零，
         // 否则下一轮会从上一轮的终点起算，越摇越歪。
-        _bellShake.Stop();
-        NotifyRotate.Angle = 0;
-
         try
         {
+            _bellShake.Stop();
+            NotifyRotate.Angle = 0;
             _bellShake.Begin();
+            _bellAnimationFailures.End(recovered: true);
         }
-        catch
+        catch (Exception error)
         {
-            // 元素还没进可视树等边界情况：摇不动就算了，不值得因此崩掉主窗口
+            _bellAnimationFailures.Report(error);
         }
+    }
+
+    private void StopNotificationBell(string correlation)
+    {
+        _notificationBellStopped = true;
+
+        var timer = _bellTimer;
+        _bellTimer = null;
+        RunWindowCleanup("window.stop-notification-bell-timer", () => timer?.Stop(), correlation);
+
+        var animation = _bellShake;
+        _bellShake = null;
+        RunWindowCleanup("window.stop-notification-bell-animation", () => animation?.Stop(), correlation);
     }
 
     /// <summary>刷新红点、空列表提示与 tooltip；未读清零时立刻停止摇动并归零。</summary>
@@ -1492,7 +1660,7 @@ public sealed partial class MainWindow : Window
             ? $"通知（{VM.Notifications.UnreadCount} 条未读）"
             : "通知");
 
-        if (!unread || _notifyFlyoutOpen)
+        if (!_notificationBellStopped && (!unread || _notifyFlyoutOpen))
         {
             _bellShake?.Stop();
             NotifyRotate.Angle = 0;
@@ -2867,6 +3035,7 @@ public sealed partial class MainWindow : Window
         TryFlushAutoSave();
 
         _currentTag = tag;
+        Services.TelemetryService.RecordPage(tag);
         SyncWallpaperVeilAndRunBar();
         UpdateCurrentChannelButton();
 
@@ -3082,24 +3251,25 @@ public sealed partial class MainWindow : Window
 
     private void OnStopClicked(object sender, RoutedEventArgs e) => BeginStopPending();
 
-    private void OnCancelShutdownClicked(object sender, RoutedEventArgs e) => VM.CancelShutdown();
+    private async void OnCancelShutdownClicked(object sender, RoutedEventArgs e)
+    {
+        try { await VM.CancelShutdownAsync(); }
+        catch (Exception error) { FailureLog.Write("shutdown.cancel-button", error); }
+    }
 
     private async void OnShutdownPromptRequested(object? sender, int delaySeconds)
     {
-        // 窗口收在状态栏里时，这个倒计时对话框是**看不见**的（XamlRoot 还在，但窗口不可见），
-        // 用户只会看到机器到点直接关机。所以先把窗口叫回来。
-        RestoreFromTray();
-
-        var dialog = new Views.ShutdownCountdownDialog(delaySeconds)
+        try
         {
-            XamlRoot = Content.XamlRoot,
-        };
-
-        // 走统一入口：排队 + 吞异常，避免和别的对话框撞上直接抛 COMException 崩进程
-        var result = await Helpers.DialogHelper.ShowAsync(dialog);
-        if (result == ContentDialogResult.Primary)
+            // The countdown needs a visible window so the operator can cancel the request.
+            RestoreFromTray();
+            var dialog = new Views.ShutdownCountdownDialog(delaySeconds) { XamlRoot = Content.XamlRoot };
+            if (await Helpers.DialogHelper.ShowAsync(dialog) == ContentDialogResult.Primary)
+                await VM.CancelShutdownAsync();
+        }
+        catch (Exception error)
         {
-            VM.CancelShutdown();
+            FailureLog.Write("shutdown.countdown-dialog", error);
         }
     }
 

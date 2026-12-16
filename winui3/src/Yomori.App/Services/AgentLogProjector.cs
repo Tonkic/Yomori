@@ -26,7 +26,7 @@ public sealed class AgentLogProjector
     private readonly Dictionary<string, (ExternalLogPipeline Pipeline, IReadOnlyList<string>? Keywords)> _taskPipelines = new(StringComparer.Ordinal);
     private readonly TaskLogQueue<LogFrame> _pending = new();
     private readonly HashSet<string> _activeTasks = new(StringComparer.Ordinal);
-    private int _labelsLoading;
+    private long _lastCaptureSourceSeq;
 
     internal TaskLogModel.Usage? ModelUsage { get; set; }
 
@@ -37,11 +37,11 @@ public sealed class AgentLogProjector
     /// 这里只为"关键字命中但被适配器降噪吞掉"的那条补一句提示，所以传原列表即可。
     /// </param>
     public AgentLogProjector(string? view = null, string? baseDirectory = null,
-        IReadOnlyList<string>? keywords = null)
+        IReadOnlyList<string>? keywords = null, string? correlation = null)
     {
-        _pipeline = new ExternalLogPipeline(view, null, null);
+        _pipeline = new ExternalLogPipeline(view, null, null, correlation: correlation);
         _keywords = keywords;
-        BeginLoadLabels(baseDirectory);
+        BeginLoadLabels(baseDirectory, correlation);
     }
 
     /// <summary>任务配置里的关键字（见构造参数）。每轮指令下发时刷新。</summary>
@@ -49,13 +49,19 @@ public sealed class AgentLogProjector
 
     private IReadOnlyList<string>? _keywords;
 
-    internal void ConfigureTasks(IEnumerable<TaskConfig> tasks, bool captureModelErrors)
+    internal void ConfigureTasks(IEnumerable<TaskConfig> tasks, bool captureModelErrors, string correlation)
     {
         var library = LaunchPresetStore.Library;
         Reset();
         _taskPipelines.Clear();
+        var duplicateNames = 0;
         foreach (var task in tasks)
         {
+            if (_taskPipelines.ContainsKey(task.DisplayName))
+            {
+                duplicateNames++;
+                continue;
+            }
             var hint = new ExternalLogAdapterHint
             {
                 PresetId = task.LaunchPresetId, LogPath = task.ExternalLogPath,
@@ -63,28 +69,34 @@ public sealed class AgentLogProjector
             };
             var pipeline = new ExternalLogPipeline(task.ExternalLogView, null, ExternalLogAdapterRegistry.Select(hint),
                 analyzeOtherViews: true, hint: hint, displayRules: LaunchPresetStore.FindLogRules(library, task),
-                remoteLogPattern: task.ExternalLogPattern, captureModelErrors: captureModelErrors);
-            if (!_taskPipelines.TryAdd(task.DisplayName, (pipeline, task.ExternalLogKeywords?.ToArray()))) continue;
+                remoteLogPattern: task.ExternalLogPattern, captureModelErrors: captureModelErrors, correlation: correlation);
+            _taskPipelines.Add(task.DisplayName, (pipeline, task.ExternalLogKeywords?.ToArray()));
+            var path = task.ScriptPath;
             _ = Task.Run(() =>
             {
-                try { pipeline.SetLabels(LogLabelStore.Get(ScriptDirectory(task.ScriptPath))); }
-                catch (Exception ex) { System.Diagnostics.Trace.TraceWarning("Task log labels unavailable: {0}", ex.GetType().Name); }
+                try { pipeline.SetLabels(LogLabelStore.Get(Path.IsPathFullyQualified(path) ? Path.GetDirectoryName(path) : null)); }
+                catch (Exception error) { FailureLog.Write("agent-log-projector.load-task-labels", error, correlation); }
             });
         }
-    }
-
-    private static string? ScriptDirectory(string path)
-    {
-        try { return Path.IsPathFullyQualified(path) ? Path.GetDirectoryName(path) : null; }
-        catch (ArgumentException) { return null; }
+        if (duplicateNames > 0)
+            FailureLog.Write("agent-log-projector.duplicate-task-name", correlation: correlation,
+                observations: duplicateNames, level: FailureLog.Level.Warning);
     }
 
     internal void Reset()
     {
         _pending.Clear();
+        _lastCaptureSourceSeq = 0;
         _pipeline.Reset();
         _activeTasks.Clear();
         foreach (var entry in _taskPipelines.Values) entry.Pipeline.Reset();
+    }
+
+    internal void EndDiagnostics()
+    {
+        _pending.Clear();
+        _pipeline.EndDiagnostics();
+        foreach (var entry in _taskPipelines.Values) entry.Pipeline.EndDiagnostics();
     }
 
     /// <summary>
@@ -128,7 +140,7 @@ public sealed class AgentLogProjector
 
         foreach (var line in lines)
         {
-            _pending.Add(frame, line, pipeline.ClassifyPanel(line, frame.TaskName, ModelUsage?.ActiveSession));
+            _pending.Add(frame, line, pipeline.ClassifyPanel(line, frame.TaskName, ModelUsage?.ActiveSession), frame.Id);
         }
         _pending.Drain((source, line) => result.Add(Shape(source, line)));
 
@@ -151,30 +163,39 @@ public sealed class AgentLogProjector
             {
                 var source = new LogFrame { Id = template?.Id ?? string.Empty, TaskName = name.Length == 0 ? template?.TaskName ?? string.Empty : name,
                     Time = DateTimeOffset.Now.ToString("HH:mm:ss"), Seq = nextSeq++ };
-                _pending.Add(source, line, pipeline.ClassifyPanel(line, name, ModelUsage?.ActiveSession));
+                _pending.Add(source, line, pipeline.ClassifyPanel(line, name, ModelUsage?.ActiveSession), source.Id);
             }
         }
-        _pending.Drain((source, line) => result.Add(Shape(source, line)), final);
+        _pending.Drain((source, line) => result.Add(Shape(source, line, final)), final);
 
         return result;
     }
 
     /// <summary>把投影结果套回协议帧。</summary>
-    private static LogFrame Shape(LogFrame? template, ExternalLogLine line)
+    private LogFrame Shape(LogFrame template, ExternalLogLine line, bool final = false)
     {
+        // One source row can project to several rows, including across separate drains.
+        var captureTail = 0UL;
+        if (!final && template.CaptureTail != 0 && template.Seq > _lastCaptureSourceSeq && line.AnalysisErrors.Count != 0)
+        {
+            _lastCaptureSourceSeq = template.Seq;
+            captureTail = template.CaptureTail;
+        }
         return new LogFrame
         {
-            Id = template?.Id ?? string.Empty,
-            Seq = template?.Seq ?? 0,
-            Time = line.SourceTime.Length > 0 ? line.SourceTime : template?.Time ?? string.Empty,
-            TaskName = template?.TaskName ?? string.Empty,
+            Id = template.Id,
+            Seq = template.Seq,
+            Time = line.SourceTime.Length > 0 ? line.SourceTime : template.Time,
+            TaskName = template.TaskName,
             Message = line.PanelText,
             ArchiveMessage = line.ArchiveText,
             AnalysisErrors = line.AnalysisErrors,
             AnalysisComplete = line.AnalysisComplete,
             AnalysisModelIdentity = line.AnalysisModelIdentity,
-            CaptureTail = template?.CaptureTail ?? 0,
-            RawCaptureId = template?.RawCaptureId ?? string.Empty,
+            AnalysisModelGeneration = line.AnalysisModelGeneration,
+            CaptureTail = captureTail,
+            CaptureConnectionGeneration = template.CaptureConnectionGeneration,
+            RawCaptureId = template.RawCaptureId,
             Level = line.Level.ToString().ToLowerInvariant(),
             // 异常标记以"投影后的级别"为准：原始行里的 error 字样可能只是正文里提到它，
             // 而适配器已经按真实字段判过一遍（`SaveError` 之类不会被当错误）。
@@ -191,19 +212,17 @@ public sealed class AgentLogProjector
     /// 后台装项目资源（entry → 中文任务名）。5 MB 级 JSON，绝不挡在收日志的路径上；
     /// 装好之前任务名显示 entry 原文。
     /// </summary>
-    private void BeginLoadLabels(string? baseDirectory)
+    private void BeginLoadLabels(string? baseDirectory, string? correlation)
     {
-        if (Interlocked.Exchange(ref _labelsLoading, 1) == 1) { return; }
-
         _ = Task.Run(() =>
         {
             try
             {
                 _pipeline.SetLabels(LogLabelStore.Get(baseDirectory));
             }
-            catch
+            catch (Exception error)
             {
-                // 读不到项目资源只是"任务名显示英文"，不该影响日志投影本身。
+                FailureLog.Write("agent-log-projector.load-default-labels", error, correlation);
             }
         });
     }

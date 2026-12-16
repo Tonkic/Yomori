@@ -10,41 +10,56 @@ internal static class ScriptProjectIcons
     private static readonly string IconDirectory = Path.Combine(AppContext.BaseDirectory, "Assets", "ScriptIcons");
     private static readonly Dictionary<string, (byte[]? Png, Task<ImageSource?> Image)> Cache = new(StringComparer.OrdinalIgnoreCase);
 
-    internal static Task<ImageSource?> ForProject(string? projectId)
+    internal static Task<ImageSource?> ForProject(string? projectId, string? correlation = null)
     {
         if (!ScriptAdaptationIconPackage.IsProjectId(projectId)) return Task.FromResult<ImageSource?>(null);
         var id = projectId!;
         var png = ScriptAdaptationUpdates.FindIcon(id);
         if (Cache.TryGetValue(id, out var cached) && ReferenceEquals(png, cached.Png)) return cached.Image;
-        var loaded = LoadAsync(id, png);
+        var loaded = LoadAsync(id, png, correlation);
         Cache[id] = (png, loaded);
         return loaded;
     }
 
-    private static async Task<ImageSource?> LoadAsync(string id, byte[]? png)
+    private static async Task<ImageSource?> LoadAsync(string id, byte[]? png, string? correlation)
     {
         if (png is not null)
         {
             try
             {
-                var image = new BitmapImage();
-                using var stream = new InMemoryRandomAccessStream();
-                using var writer = new DataWriter(stream);
-                writer.WriteBytes(png);
-                await writer.StoreAsync();
-                writer.DetachStream();
-                stream.Seek(0);
-                await image.SetSourceAsync(stream);
-                return image;
+                return await DecodeAsync(png);
             }
             catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or ArgumentException or IOException)
             {
-                System.Diagnostics.Trace.TraceWarning("Script icon could not be decoded: {0}", id);
+                FailureLog.Write("script-icon.decode-downloaded", ex, correlation, level: FailureLog.Level.Warning);
             }
         }
 
-        var path = Path.Combine(IconDirectory, id.ToLowerInvariant() + ".png");
-        return File.Exists(path) ? new BitmapImage(new Uri(path, UriKind.Absolute)) : null;
+        try
+        {
+            var path = Path.Combine(IconDirectory, id.ToLowerInvariant() + ".png");
+            var bundledPng = await File.ReadAllBytesAsync(path);
+            return await DecodeAsync(bundledPng);
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return null; }
+        catch (Exception error)
+        {
+            FailureLog.Write("script-icon.decode-bundled", error, correlation, level: FailureLog.Level.Warning);
+            return null;
+        }
+    }
+
+    private static async Task<BitmapImage> DecodeAsync(byte[] png)
+    {
+        var image = new BitmapImage();
+        using var stream = new InMemoryRandomAccessStream();
+        using var writer = new DataWriter(stream);
+        writer.WriteBytes(png);
+        await writer.StoreAsync();
+        writer.DetachStream();
+        stream.Seek(0);
+        await image.SetSourceAsync(stream);
+        return image;
     }
 
     internal static string? ResolveProjectId(string? projectId, string? name, string? scriptPath)

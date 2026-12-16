@@ -1,4 +1,6 @@
 using System.IO.Compression;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -22,17 +24,169 @@ internal static class TaskLogModelChecks
         Check(TaskLogModelWire.SelectLabel([0, 0, 0, 0, 0, 0]) == 0, "Unconfident results must abstain.");
         Check(TaskLogModelWire.SelectLabel([0, 0, 3, 0, 0, 0]) == 2, "The progress logit was lost.");
         Reject<InvalidDataException>(() => TaskLogModelWire.SelectLabel([0, float.NaN, 1, 2, 3, 4]), "Non-finite logits");
+        CheckRequestHeader();
         await CheckProjection();
 
         var root = Directory.CreateTempSubdirectory("Yomori-model-checks-").FullName;
         try
         {
+            await CheckLateWorkerDiagnostics(root);
+            await CheckWorkerStartupDiagnostics(root);
             CheckZipRules(root);
             if (Environment.GetEnvironmentVariable("YOMORI_TASK_LOG_PACKAGE_TEST_DIR") is { Length: > 0 } packages)
                 CheckPublishedPackages(root, packages, cases);
             else Console.WriteLine("Published ZIP/Tokenizer parity requires YOMORI_TASK_LOG_PACKAGE_TEST_DIR.");
         }
         finally { Directory.Delete(root, recursive: true); }
+    }
+
+    private static async Task CheckLateWorkerDiagnostics(string root)
+    {
+        const string correlation = "56a40e891fca456685bbc320646ad0d9";
+        const string privateText = "model-input-private-fixture";
+        const int brokenPipe = unchecked((int)0x8007006D);
+        var logDir = Directory.CreateDirectory(Path.Combine(root, "worker-logs")).FullName;
+        FailureLog.Configure(logDir, Path.Combine(logDir, "emergency"));
+        try
+        {
+            var request = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var timestamp = Stopwatch.GetTimestamp();
+            using var canceled = new CancellationTokenSource();
+            canceled.Cancel();
+            try
+            {
+                _ = await request.Task.WaitAsync(canceled.Token);
+                throw new InvalidOperationException("Canceled wait completed without a response.");
+            }
+            catch (OperationCanceledException) when (canceled.IsCancellationRequested) { }
+
+            var observe = TaskLogModelProcess.ObserveLateFaultAsync(request.Task, "log-model.exchange-after-cancel",
+                correlation, 17, timestamp);
+            request.SetException(new IOException(privateText, brokenPipe));
+            await observe;
+            await TaskLogModelProcess.ObserveLateFaultAsync(Task.FromCanceled(canceled.Token), "log-model.worker-ready-after-cancel",
+                correlation, 321, timestamp);
+
+            using var stderr = new BrokenStatusWriter(privateText, brokenPipe);
+            TaskLogModelWorker.WriteStatus(stderr, privateText, correlation, 17);
+            var journal = File.ReadAllText(Directory.GetFiles(Path.Combine(logDir, "failures"), "failures-*.log").Single());
+            Check(journal.Contains("log-model.exchange-after-cancel") && journal.Contains($" {correlation} 17 warning hresult=0x8007006D"),
+                "Late pipe failure must retain the session, request and original HRESULT.");
+            Check(journal.Contains("log-model.worker-write-stderr"), "Broken stderr must be recorded without taking the worker down.");
+            Check(!journal.Contains("log-model.worker-ready-after-cancel"), "Cancellation of the underlying operation needs no failure entry.");
+            Check(!journal.Contains(privateText), "Model input and failure messages must stay out of the journal.");
+        }
+        finally { FailureLog.Configure(null); }
+    }
+
+    private sealed class BrokenStatusWriter(string message, int hresult) : StringWriter
+    {
+        public override void WriteLine(string? value) => throw new IOException(message, hresult);
+    }
+
+    private static async Task CheckWorkerStartupDiagnostics(string root)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        const string beforeStart = "73125c8cd701";
+        const string failedStart = "73125c8cd702";
+        const string earlyExit = "73125c8cd703";
+        const string cancelledReady = "73125c8cd704";
+        const string privateText = "worker-startup-private-fixture";
+        var manifest = new TaskLogModelPackage.Manifest("test", "test", "test", new string('a', 64), new(), new());
+        var logDir = Directory.CreateDirectory(Path.Combine(root, "worker-startup-logs")).FullName;
+        FailureLog.Configure(logDir, Path.Combine(logDir, "emergency"));
+        try
+        {
+            var attemptedStart = false;
+            using var stopBeforeLaunch = new CancellationTokenSource();
+            stopBeforeLaunch.Cancel();
+            try
+            {
+                using var unexpected = await TaskLogModelProcess.StartAsync(manifest, beforeStart, stopBeforeLaunch.Token,
+                    _ => { attemptedStart = true; return null; });
+                throw new InvalidOperationException("The worker started after cancellation.");
+            }
+            catch (OperationCanceledException error) when (error.CancellationToken == stopBeforeLaunch.Token) { }
+            Check(!attemptedStart, "A pre-canceled startup must not create a child process.");
+
+            var launchError = new Win32Exception(2, privateText);
+            try
+            {
+                using var unexpected = await TaskLogModelProcess.StartAsync(manifest, failedStart, default, _ => throw launchError);
+                throw new InvalidOperationException("The worker launch failure was lost.");
+            }
+            catch (Win32Exception error) when (ReferenceEquals(error, launchError)) { }
+
+            int earlyPid = 0;
+            try
+            {
+                using var unexpected = await TaskLogModelProcess.StartAsync(manifest, earlyExit, default, _ =>
+                {
+                    var child = LaunchStubWorker($"[Console]::Error.WriteLine('{privateText}'); exit 17", out earlyPid);
+                    if (child.WaitForExit(5000)) return child;
+                    using (child) child.Kill();
+                    throw new TimeoutException("The synthetic worker did not exit.");
+                });
+                throw new InvalidOperationException("A process that exits without a ready marker was accepted.");
+            }
+            catch (EndOfStreamException) { }
+
+            int cancelledPid = 0;
+            using var stopDuringStartup = new CancellationTokenSource();
+            try
+            {
+                using var unexpected = await TaskLogModelProcess.StartAsync(manifest, cancelledReady, stopDuringStartup.Token, _ =>
+                {
+                    var child = LaunchStubWorker("Start-Sleep -Seconds 20", out cancelledPid);
+                    stopDuringStartup.Cancel();
+                    return child;
+                });
+                throw new InvalidOperationException("Canceling readiness was not reported to the caller.");
+            }
+            catch (OperationCanceledException error) when (error.CancellationToken == stopDuringStartup.Token) { }
+
+            var journal = Directory.EnumerateFiles(Path.Combine(logDir, "failures"), "failures-*.log")
+                .SelectMany(File.ReadAllLines).ToArray();
+            bool Has(string stage, string fields) => journal.Any(row => row.Contains($" log-model.{stage} ") && row.Contains(fields));
+            Check(Has("worker-cancelled-before-start", $" {beforeStart} ") && Has("worker-start", $" {failedStart} ") &&
+                journal.Any(row => row.Contains($" {failedStart} ") && row.Contains("native=2")), "Pre-start cancel and original launch error are retained.");
+            Check(Has("worker-read-ready", $" {earlyExit} {earlyPid} error ") &&
+                Has("worker-unexpected-exit", $" {earlyExit} 17 error count={earlyPid}"), "Early exit retains the readiness stage, PID and exit code.");
+            Check(Has("worker-stderr-unrecognized", $" {earlyExit} {earlyPid} warning count=1"), "Unexpected stderr is counted on exit.");
+            Check(Has("worker-ready-cancelled", $" {cancelledReady} {cancelledPid} info ") &&
+                journal.Any(row => row.Contains(" log-model.worker-stopped ") && row.Contains($" {cancelledReady} ") &&
+                    row.Contains($" count={cancelledPid}")), "Readiness cancellation preserves the PID and the confirmed shutdown result.");
+            Check(journal.All(row => !row.Contains(privateText)), "Unexpected stderr and exception messages must stay private.");
+        }
+        finally { FailureLog.Configure(null); }
+    }
+
+    private static Process LaunchStubWorker(string command, out int pid)
+    {
+        var executable = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+        var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-Command", command }) start.ArgumentList.Add(argument);
+        var child = Process.Start(start) ?? throw new InvalidOperationException("The synthetic worker did not start.");
+        pid = child.Id;
+        return child;
+    }
+
+    private static void CheckRequestHeader()
+    {
+        using var empty = new MemoryStream();
+        Check(!TaskLogModelWire.TryReadRequestId(empty, out _), "EOF between requests must close the worker normally.");
+        for (var count = 1; count < sizeof(int); count++)
+        {
+            using var truncated = new MemoryStream(new byte[count]);
+            Reject<EndOfStreamException>(() => TaskLogModelWire.TryReadRequestId(truncated, out _), "Partial request ID");
+        }
+
+        using var complete = new MemoryStream([0x78, 0x56, 0x34, 0x12, 3, 0, 0, 0]);
+        Check(TaskLogModelWire.TryReadRequestId(complete, out var request) && request == 0x12345678,
+            "The request ID must retain its original wire encoding.");
+        using var reader = new BinaryReader(complete);
+        Check(reader.ReadInt32() == 3, "Reading the request ID must leave the next field intact.");
     }
 
     private static T ReadFixture<T>(string name) where T : class

@@ -109,7 +109,10 @@ public static class StatsSourcePlanner
     /// （桥快照优先，副本目录只在桥里什么都没有时才顶上）。
     /// </summary>
     public static List<(string Label, Dictionary<string, RuntimeHistoryItem> History)> Collect(
-        IEnumerable<StatsSource>? sources)
+        IEnumerable<StatsSource>? sources) => Collect(sources, null);
+
+    internal static List<(string Label, Dictionary<string, RuntimeHistoryItem> History)> Collect(
+        IEnumerable<StatsSource>? sources, string? correlation)
     {
         var result = new List<(string Label, Dictionary<string, RuntimeHistoryItem> History)>();
 
@@ -117,7 +120,7 @@ public static class StatsSourcePlanner
         {
             foreach (var source in group)
             {
-                var history = Load(source);
+                var history = Load(source, correlation);
                 if (history.Count == 0)
                 {
                     continue;
@@ -132,7 +135,9 @@ public static class StatsSourcePlanner
     }
 
     /// <summary>读一个来源的历史统计。读不到就给空字典（缺目录 / 缺文件 / 坏 JSON 都算"没数据"）。</summary>
-    public static Dictionary<string, RuntimeHistoryItem> Load(StatsSource source)
+    public static Dictionary<string, RuntimeHistoryItem> Load(StatsSource source) => Load(source, null);
+
+    private static Dictionary<string, RuntimeHistoryItem> Load(StatsSource source, string? correlation)
     {
         if (source is null || string.IsNullOrWhiteSpace(source.Path))
         {
@@ -143,13 +148,14 @@ public static class StatsSourcePlanner
         {
             return source.Kind switch
             {
-                StatsSourceKind.Bridge => RdpBridge.For(source.Path).TryReadStatsSnapshot()
+                StatsSourceKind.Bridge => RdpBridge.For(source.Path).TryReadStatsSnapshot(correlation)
                                           ?? new Dictionary<string, RuntimeHistoryItem>(),
-                _ => RuntimeStatsManager.ReadHistoryFile(Path.Combine(source.Path, HistoryFileName)),
+                _ => RuntimeStatsManager.ReadHistoryFile(Path.Combine(source.Path, HistoryFileName), correlation),
             };
         }
-        catch
+        catch (Exception error)
         {
+            FailureLog.Write("stats-source.load", error, correlation, code: (int)source.Kind);
             return new Dictionary<string, RuntimeHistoryItem>();
         }
     }
@@ -206,15 +212,12 @@ public static class StatsSourcePlanner
         string[] dirs;
         try
         {
-            if (!Directory.Exists(root))
-            {
-                yield break;
-            }
-
             dirs = Directory.GetDirectories(root);
         }
-        catch
+        catch (DirectoryNotFoundException) { yield break; }
+        catch (Exception error)
         {
+            FailureLog.Write("stats-source.enumerate-accounts", error, level: FailureLog.Level.Warning);
             yield break;
         }
 
@@ -225,8 +228,9 @@ public static class StatsSourcePlanner
             {
                 name = Path.GetFileName(dir);
             }
-            catch
+            catch (Exception error)
             {
+                FailureLog.Write("stats-source.resolve-account-folder", error, level: FailureLog.Level.Warning);
                 continue;
             }
 
