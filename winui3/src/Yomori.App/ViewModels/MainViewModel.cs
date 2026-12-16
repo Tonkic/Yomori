@@ -3129,8 +3129,11 @@ public sealed partial class MainViewModel : ObservableObject
 
         // 停止时先作废尚未提交的切回请求：用户要的是「停下」，不是把桌面再抢一次。
         _controllerSessionReturn.CancelPending();
-        if (_boundQueue is { CommandId: { } command } active)
-            active.Gateway.WriteStop(command, emergency: true);
+        if (_boundQueue is { } active)
+        {
+            if (!active.Gateway.Server.IsCurrentGeneration(active.Generation)) return;
+            if (active.CommandId is { } command) active.Gateway.WriteStop(command, emergency: true);
+        }
         foreach (var run in _sessions.ToList()) RequestScopeStop(run);
         RaisePanelChanged();
     }
@@ -8418,14 +8421,14 @@ public sealed partial class MainViewModel : ObservableObject
         }
 
         var logErrorScreenshot = Config.EnableLogErrorScreenshot && commandTasks.Any(t => t.ExternalLogActive);
-        if (commandTasks.Any(t => t.UsesScriptExitCleanup) &&
+        if (!conditional && commandTasks.Any(t => t.UsesScriptExitCleanup) &&
             (gateway is not AgentSessionGateway gameExitGateway || gameExitGateway.Server.Implementation != "rust" ||
              !AgentVersionInfo.IsAtLeast(gameExitGateway.Server.AgentVersion, "3.2.3")))
         {
             AppendLog($"[通道：{tag}] 脚本退出后关闭游戏需要 Rust 会话代理 3.2.3 或更新版本，请重新部署代理后重新登录目标账户。");
             foreach (var task in commandTasks) task.CloseGameOnScriptExit = false;
         }
-        if (logErrorScreenshot && (gateway is not AgentSessionGateway agentGateway ||
+        if (!conditional && logErrorScreenshot && (gateway is not AgentSessionGateway agentGateway ||
             agentGateway.Server.Implementation != "rust" ||
             !AgentVersionInfo.IsAtLeast(agentGateway.Server.AgentVersion, "3.2.1")))
         {
@@ -8459,12 +8462,15 @@ public sealed partial class MainViewModel : ObservableObject
         var trackingCommand = false;
         try
         {
-            if (!BindConditionalCommand(session, command))
+            if (!BindConditionalCommand(session, command, tasks))
             {
                 FinishScopeStartup(session, "通道代理未就绪");
                 return;
             }
-            if (!gateway.WriteCommand(command))
+            var written = _boundQueue is { } bound
+                ? bound.Gateway.WriteConditionalCommand(command, bound.Generation)
+                : gateway.WriteCommand(command);
+            if (!written)
             {
                 AppendLog($"[通道：{tag}] ✗ 指令下发失败：{gateway.LastError}");
                 _ = DialogHelper.ShowMessageAsync("下发失败",
@@ -8477,9 +8483,11 @@ public sealed partial class MainViewModel : ObservableObject
                 return;
             }
 
+            NoteConditionalSend(command.Id);
             // 等代理回 ack：被明确拒收（上一轮还没跑完）就不能把界面切到"运行中"。
             if (!await ConfirmCommandAcceptedAsync(gateway, tag, command.Id))
             {
+                ObserveConditionalAck(session, command.Id);
                 session.MarkCompletionReported();
                 FinishRunPart();
                 return;
@@ -8488,7 +8496,11 @@ public sealed partial class MainViewModel : ObservableObject
             // 复位状态累加器并记下本指令的归属与下发时刻，供轮询校验状态和启动宽限期。
             gateway.ResetStatus(command.Id);
             session.Begin(command.Id, tasks.Count, DateTimeOffset.Now, command.EnableModelLogErrorScreenshot);
-            MarkConditionalRunning(command.Id, gateway.TryReadAck(command.Id));
+            if (ObserveConditionalAck(session, command.Id))
+            {
+                FinishScopeStartup(session, "代理拒收");
+                return;
+            }
             trackingCommand = true;
         }
         finally
@@ -8862,6 +8874,11 @@ public sealed partial class MainViewModel : ObservableObject
                 await RunOnUiThreadAsync(() =>
                 {
                     if (!_sessions.Contains(session) || session.CommandId != commandId) return;
+                    if (ObserveConditionalAck(session, commandId))
+                    {
+                        FinishScopeStartup(session, "代理拒收");
+                        return;
+                    }
                     if (snapshot.Ok) session.ApplyLiveLogs(commandId, offset, snapshot.Logs);
                     if (snapshot.Status is not null)
                     {
@@ -9126,7 +9143,7 @@ public sealed partial class MainViewModel : ObservableObject
             return;
         }
 
-        UpdateConditionalReceipt(session.CommandId, tick);
+        if (!UpdateConditionalReceipt(session.CommandId, tick)) return;
         session.MarkCompletionReported();
 
         var status = tick.Status;

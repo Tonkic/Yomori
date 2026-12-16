@@ -11,8 +11,8 @@ public sealed partial class MainViewModel
         string finish_digest, QueueTarget[] tasks);
     private sealed record QueueRow(string task_id, string channel_id, string task_ref, string binding_digest);
     private sealed record QueuePlan(string Revision, string Finish, QueueRow[] Rows, ExecutionPlan? Frozen,
-        AgentSessionGateway? Gateway, string? Blocker);
-    private sealed record BoundQueue(QueueOperation Operation, AgentSessionGateway Gateway, string ChannelId)
+        AgentSessionGateway? Gateway, string? Generation, string? Blocker);
+    private sealed record BoundQueue(QueueOperation Operation, AgentSessionGateway Gateway, string ChannelId, string Generation)
     {
         internal string? CommandId { get; set; }
     }
@@ -54,11 +54,12 @@ public sealed partial class MainViewModel
         var flags = new { RdpSettings.Enabled, Config.LocalExecutionEnabled, Config.ShutdownAfterDone,
             Config.AutoExitAfterDone, RdpSettings.AutoReturnToControllerSession, RdpSettings.UuSessionFixEnabled,
             Config.EnableTimeoutScreenshot, Config.EnableLogErrorScreenshot };
-        var revision = ConditionalQueueJournal.Digest(new { rows, finishDigest, flags,
+        var configDigest = ConditionalQueueJournal.Digest(new { rows, finishDigest, flags,
             order = all.Select(t => new { t.Order, t.Enabled, t.McpTaskId, t.TaskKind }),
             channelDigests = channels.Select(c => ConditionalQueueJournal.Digest(c.Clone())) });
         string? blocker = null;
-        if (rows.Length is < 1 or > 128 || rows.Any(r => !ConditionalQueueJournal.Token(r.task_id)))
+        if (rows.Length is < 1 or > 128 || rows.Any(r => !ConditionalQueueJournal.Token(r.task_id))
+            || rows.Select(r => r.task_id).Distinct(StringComparer.Ordinal).Count() != rows.Length)
             blocker = "task_ids_unavailable";
         else if (IsRunning || IsRdpBusy || _pendingScriptStarts > 0 || ScriptTransferGate.BlocksStart)
             blocker = "queue_busy";
@@ -77,21 +78,39 @@ public sealed partial class MainViewModel
                 .SequenceEqual(rows.Select(r => r.task_id))))
             blocker = "unsupported_queue_scope";
         AgentSessionGateway? gateway = null;
+        string? generation = null;
         if (blocker is null)
         {
             var channel = plan.ToLaunch[0].Channel;
             gateway = _agentSessions.FindExisting(channel);
-            if (!RdpTargets.IsLocal(channel.Host) || gateway is not { IsOnline: true }
-                || gateway.Server.Implementation != "rust" || !gateway.Server.SupportsMcpDesktop
-                || channel.Id != rows[0].channel_id || !channel.CredentialSaved)
+            generation = gateway?.Server.CurrentGeneration;
+            if (!RdpTargets.IsLocal(channel.Host) || gateway is not { IsOnline: true } || generation is null
+                || channel.Id != rows[0].channel_id || !channel.CredentialSaved
+                || !SupportsApprovedTasks(gateway, plan.ToLaunch[0].Tasks))
                 blocker = "channel_agent_not_ready";
         }
-        return new(revision, finishDigest, rows, blocker is null ? plan : null, gateway, blocker);
+        return new(ConditionalQueueJournal.Digest(new { configDigest, generation }), finishDigest, rows,
+            blocker is null ? plan : null, gateway, generation, blocker);
     }
 
-    internal object ConditionalSnapshot()
+    private bool SupportsApprovedTasks(AgentSessionGateway gateway, IEnumerable<TaskConfig> tasks)
     {
-        if (!IsRunning && _pendingScriptStarts == 0 && !BlocksManualQueueStart())
+        var server = gateway.Server;
+        if (server.Implementation != "rust" || !server.SupportsMcpDesktop || !server.SupportsConditionalTerminal)
+            return false;
+        var scripts = tasks.Where(t => t.IsScriptTask).ToArray();
+        return (!scripts.Any(t => t.UsesScriptExitCleanup) || AgentVersionInfo.IsAtLeast(server.AgentVersion, "3.2.3"))
+            && (!scripts.Any(t => t.UsesOkWindowMonitor) || AgentVersionInfo.IsAtLeast(server.AgentVersion, "3.2.7"))
+            && (!Config.EnableLogErrorScreenshot || !scripts.Any(t => t.ExternalLogActive)
+                || AgentVersionInfo.IsAtLeast(server.AgentVersion, "3.2.5"))
+            && (!scripts.Any(t => t.HasEnabledSubtasks) || AgentVersionInfo.IsAtLeast(server.AgentVersion, "3.0.4"));
+    }
+
+    internal object ConditionalIdentity() => new { controller_id = QueueJournal.Controller() };
+
+    internal object ConditionalSnapshot(bool prepare = false)
+    {
+        if (prepare && !IsRunning && _pendingScriptStarts == 0 && !BlocksManualQueueStart())
         {
             var used = new HashSet<string>(StringComparer.Ordinal);
             var changed = new List<(TaskConfig Task, string? Old)>();
@@ -130,7 +149,7 @@ public sealed partial class MainViewModel
             ConditionalQueueJournal.Digest(request), _conditionalOwner, eligible);
         if (!run || op is null) return op?.Public(_conditionalOwner);
         var plan = snap.Frozen!;
-        _boundQueue = new(op, snap.Gateway!, plan.ToLaunch[0].Channel.Id);
+        _boundQueue = new(op, snap.Gateway!, plan.ToLaunch[0].Channel.Id, snap.Generation!);
         // The same UI callback owns compare, durable reservation and frozen dispatch.
         // No interactive repair, reconnect, or preflight dialogs in this restricted entry point.
         StartCore(plan);
@@ -154,11 +173,12 @@ public sealed partial class MainViewModel
         return QueueJournal.Read(controller, operationId)?.Public(_conditionalOwner);
     }
 
-    private bool BindConditionalCommand(RdpChannelSession session, RdpCommand command)
+    private bool BindConditionalCommand(RdpChannelSession session, RdpCommand command, IReadOnlyList<TaskConfig> approvedTasks)
     {
         if (_boundQueue is not { } run) return true;
         if (run.ChannelId != session.ChannelId || !ReferenceEquals(run.Gateway, session.Gateway)
-            || !run.Gateway.IsOnline || session.StopBeforeCommand) return false;
+            || !run.Gateway.Server.IsCurrentGeneration(run.Generation)
+            || !SupportsApprovedTasks(run.Gateway, approvedTasks) || session.StopBeforeCommand) return false;
         try
         {
             if (!QueueJournal.Set(run.Operation.Controller, run.Operation.OperationId, _conditionalOwner,
@@ -172,42 +192,56 @@ public sealed partial class MainViewModel
         }
     }
 
-    private void MarkConditionalRunning(string commandId, AckFrame? ack)
+    private void NoteConditionalSend(string commandId)
     {
-        if (_boundQueue is not { } run || ack is not { Ok: true } || run.CommandId != commandId) return;
+        if (_boundQueue is not { } run || run.CommandId != commandId) return;
         try
         {
             QueueJournal.Set(run.Operation.Controller, run.Operation.OperationId, _conditionalOwner,
-                row => row.CommandId == commandId ? row with { Running = true } : null);
+                row => row.CommandId == commandId ? row with { Sent = true } : null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
-            AppendLog("[MCP] 未能持久化启动确认；运行仍按原命令追踪。");
+            AppendLog("[MCP] 已尝试下发；无法落盘发送确认，未决操作不会重发。");
         }
     }
 
-    private void UpdateConditionalReceipt(string? commandId, RdpChannelTick tick)
+    private bool ObserveConditionalAck(RdpChannelSession session, string commandId)
     {
-        var status = tick.Status;
-        if (_boundQueue is not { } run || run.CommandId is null || commandId != run.CommandId
-            || status?.CommandId != run.CommandId) return;
-        var phase = status.Phase;
-        var final = phase switch
+        if (_boundQueue is not { } run || run.CommandId != commandId
+            || !ReferenceEquals(run.Gateway, session.Gateway)) return false;
+        var ack = run.Gateway.Server.ReadConditionalAck(run.Generation, commandId);
+        if (ack is null) return false;
+        try
         {
-            "done" => tick.Abnormal || tick.FinishedAbnormal || status.Events.Any(e => e.IsAbnormal) ? "failed" : "completed",
-            "stopped" => "cancelled",
-            "error" => "failed",
-            _ => null,
-        };
-        if (final is null) return;
+            QueueJournal.Set(run.Operation.Controller, run.Operation.OperationId, _conditionalOwner,
+                row => ConditionalQueueJournal.FromAck(row, commandId, ack.Ok));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            AppendLog("[MCP] 未能持久化代理回执；未决操作不自动重发。");
+        }
+        return !ack.Ok;
+    }
+
+    private bool UpdateConditionalReceipt(string? commandId, RdpChannelTick tick)
+    {
+        if (_boundQueue is not { } run) return true;
+        var status = tick.Status;
+        if (run.CommandId is null || commandId != run.CommandId || status?.CommandId != run.CommandId
+            || !run.Gateway.Server.IsCurrentGeneration(run.Generation)) return false;
+        var final = ConditionalQueueJournal.TerminalFromAgent(status.Phase, status.TerminalOutcome);
+        if (final is null) return false;
         try
         {
             QueueJournal.Set(run.Operation.Controller, run.Operation.OperationId, _conditionalOwner,
                 row => row.CommandId == commandId ? row with { Status = final, Running = false } : null);
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
-            AppendLog("[MCP] 回执持久化失败；未确认运行不会自动重发。");
+            AppendLog("[MCP] 回执持久化失败；保留运行保护并等待有效回执。");
+            return false;
         }
     }
 

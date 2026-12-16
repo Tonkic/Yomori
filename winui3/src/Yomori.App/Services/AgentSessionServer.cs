@@ -305,13 +305,13 @@ public sealed partial class AgentSessionServer : IDisposable
 
     public bool SendCommand(CommandFrame command) => SendCommand(command, out _);
 
-    public bool SendCommand(CommandFrame command, out string error)
+    public bool SendCommand(CommandFrame command, out string error, string? expectedGeneration = null)
     {
         error = string.Empty;
         var started = Stopwatch.GetTimestamp();
         var session = _session;
         Trace("master_send", command.Id, 0, session?.Pid ?? 0, 0);
-        if (session is null || !session.IsFresh)
+        if (session is null || !session.IsFresh || (expectedGeneration != null && session.Generation != expectedGeneration))
         {
             error = $"{_slug} 的代理未连接。";
             _log($"无法下发指令：{error}");
@@ -409,6 +409,16 @@ public sealed partial class AgentSessionServer : IDisposable
         finally { session.WindowCaptureGate.Release(); }
 
         static McpReplyFrame Replaced() => new() { Error = "窗口取帧期间代理连接已更换或已断开" };
+    }
+
+    internal bool SupportsConditionalTerminal => _session is { IsFresh: true, ConditionalQueueTerminal: true };
+
+    internal AckFrame? ReadConditionalAck(string generation, string id)
+    {
+        var session = _session;
+        if (session is not { IsFresh: true, ConditionalQueueTerminal: true } || session.Generation != generation)
+            return null;
+        return session.LastAck is { } ack && ack.Id == id ? ack : null;
     }
 
     internal string? CurrentGeneration => _session is { IsFresh: true } session ? session.Generation : null;
@@ -572,12 +582,14 @@ public sealed partial class AgentSessionServer : IDisposable
             LastCommandId = hello.LastCommandId;
             LastPhase = hello.LastPhase;
             SupportsPause = hello.SupportsPause;
+            ConditionalQueueTerminal = hello.ConditionalQueueTerminal;
         }
 
         public TcpClient Tcp { get; }
         public string Generation { get; } = Guid.NewGuid().ToString("N");
         public int WindowsSession { get; }
         public SemaphoreSlim WindowCaptureGate { get; } = new(1, 1);
+        public bool ConditionalQueueTerminal { get; }
         public bool SupportsMcpDesktop => string.Equals(Implementation, "rust", StringComparison.OrdinalIgnoreCase)
             && System.Version.TryParse(Version, out var version) && version >= new System.Version(3, 1, 0);
         public bool WindowCaptureNegotiated { get; set; }

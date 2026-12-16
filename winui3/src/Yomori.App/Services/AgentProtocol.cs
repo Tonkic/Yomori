@@ -62,6 +62,9 @@ public sealed class AuthFrame : AgentFrame
 
 public sealed class HelloFrame : AgentFrame
 {
+    [JsonPropertyName("conditionalQueueTerminal")]
+    public bool ConditionalQueueTerminal { get; set; }
+
     [JsonPropertyName("agentVersion")]
     public string AgentVersion { get; set; } = "";
 
@@ -174,6 +177,9 @@ internal sealed class CaptureLogErrorFrame : AgentFrame
 
 public sealed class StatusFrame : AgentFrame
 {
+    [JsonPropertyName("terminalOutcome")]
+    public string TerminalOutcome { get; set; } = "";
+
     [JsonPropertyName("agentUser")]
     public string AgentUser { get; set; } = "";
 

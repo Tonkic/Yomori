@@ -179,6 +179,7 @@ fn once(config: &SessionConfig, shared: &Arc<Shared>) -> Result<String, String> 
         last_command_id,
         last_phase,
         supports_pause: true,
+        conditional_queue_terminal: true,
     }).map_err(|_| "写线程已退出".to_string())?;
 
     let reply = read_frame_within(&mut reader, HANDSHAKE_TIMEOUT)?.ok_or("握手没有回应")?;
@@ -689,7 +690,7 @@ fn start_command(
 
         let phase = match (summary.stopped, summary.had_error) {
             (true, _) => "stopped",
-            (false, true) => "done",
+            (false, true) => "error",
             _ => "done",
         };
         if let Ok(mut pair) = shared_for_task.last_command.lock() {

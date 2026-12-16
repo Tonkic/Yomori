@@ -18,6 +18,7 @@ if (args is ["--task-log-gpu-parity", var assetDirectory, var backend])
 
 var tests = new (string Name, Func<Task> Run)[]
 {
+    ("Conditional queue requires bound ACK and explicit terminal", () => { ConditionalQueueCases.Run(); return Task.CompletedTask; }),
     ("RunAsync concurrent callers share one task", TestRunAsyncIsIdempotent),
     ("Legacy concurrent-group tasks finish sequentially", TestLegacyConcurrentGroupSequential),
     ("TaskCompleted event exceptions do not hang and release workers", TestTaskCompletedExceptionReleasesSlots),

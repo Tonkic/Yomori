@@ -94,8 +94,8 @@ public sealed partial class YomoriMcpServer : IDisposable
     };
 
     private static readonly object ConditionalQueueTool = Tool("yomori_conditional_queue", "预览、按版本启动、查询与取消队列",
-            "需开启 MCP 控制并设置 Bearer。snapshot 取得快照；start 提交同一快照与操作号；receipt/cancel 按主控与操作号查询或取消。",
-            """{"type":"object","properties":{"action":{"enum":["snapshot","start","receipt","cancel"]},"contract":{"type":"string"},"controller_id":{"type":"string"},"operation_id":{"type":"string"},"run_id":{"type":["string","null"]},"revision":{"type":"string"},"finish_digest":{"type":"string"},"tasks":{"type":"array","maxItems":128,"items":{"type":"object","properties":{"task_id":{"type":"string"},"channel_id":{"type":"string"},"binding_digest":{"type":"string"}},"required":["task_id","channel_id","binding_digest"],"additionalProperties":false}}},"required":["action"],"additionalProperties":false}""",
+            "需开启 MCP 控制并设置 Bearer。snapshot 只读快照；prepare 经授权保存任务 ID；identity 只读；start 提交同一快照与操作号。",
+            """{"type":"object","properties":{"action":{"enum":["snapshot","prepare","identity","start","receipt","cancel"]},"contract":{"type":"string"},"controller_id":{"type":"string"},"operation_id":{"type":"string"},"run_id":{"type":["string","null"]},"revision":{"type":"string"},"finish_digest":{"type":"string"},"tasks":{"type":"array","maxItems":128,"items":{"type":"object","properties":{"task_id":{"type":"string"},"channel_id":{"type":"string"},"binding_digest":{"type":"string"}},"required":["task_id","channel_id","binding_digest"],"additionalProperties":false}}},"required":["action"],"additionalProperties":false}""",
             readOnly: false, destructive: true, idempotent: true);
 
     private readonly MainViewModel _vm;
@@ -642,13 +642,15 @@ public sealed partial class YomoriMcpServer : IDisposable
         var action = field.GetString();
         var controller = Text(args, "controller_id");
         var operation = Text(args, "operation_id");
-        if (action != "snapshot" && (!ConditionalQueueJournal.Token(controller) || !ConditionalQueueJournal.Token(operation)))
+        if (action is not ("snapshot" or "prepare" or "identity") && (!ConditionalQueueJournal.Token(controller) || !ConditionalQueueJournal.Token(operation)))
             return Err("CONDITIONAL_QUEUE_INVALID_IDENTITY");
         try
         {
             object? value = action switch
             {
                 "snapshot" => _vm.ConditionalSnapshot(),
+                "prepare" => _vm.ConditionalSnapshot(prepare: true),
+                "identity" => _vm.ConditionalIdentity(),
                 "start" => args.Deserialize<MainViewModel.QueueRequest>(JsonRead) is { } request
                     ? _vm.ConditionalStart(request) : null,
                 "receipt" => _vm.ConditionalReceipt(controller, operation),

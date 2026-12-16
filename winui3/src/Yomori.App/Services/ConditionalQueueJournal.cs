@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 namespace Yomori.Services;
 
 internal sealed record QueueOperation(string Controller, string OperationId, string? RequestDigest, string? RunId,
-    string Status, string Owner, string? CommandId = null, bool Running = false, bool NeverDispatched = false)
+    string Status, string Owner, string? CommandId = null, bool Running = false, bool NeverDispatched = false, bool Sent = false)
 {
     public bool Terminal => Status is "completed" or "failed" or "cancelled" or "conflict" or "rejected";
     public object Public(string owner) => new
@@ -13,6 +13,9 @@ internal sealed record QueueOperation(string Controller, string OperationId, str
         controller_id = Controller, operation_id = OperationId, run_id = RunId,
         status = !Terminal && Owner != owner ? "unknown" : Status,
         terminal = Terminal, is_running = !Terminal && Owner == owner && Running, never_dispatched = NeverDispatched,
+        dispatch_stage = NeverDispatched ? "not_dispatched" : Terminal ? "agent_terminal"
+            : Owner != owner ? "send_unconfirmed" : Running ? "agent_accepted"
+            : Sent ? "sent" : CommandId is null ? "reserved" : "send_unconfirmed",
     };
 }
 
@@ -25,6 +28,19 @@ internal sealed class ConditionalQueueJournal(string path)
     internal static bool Token(string? value) => value is not null && Regex.IsMatch(value, @"\A[A-Za-z0-9_-]{1,128}\z");
     internal static string Digest(object value) => Convert.ToHexString(
         SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value))).ToLowerInvariant();
+
+    internal static QueueOperation? FromAck(QueueOperation row, string command, bool accepted) =>
+        row.CommandId != command || row.Terminal || row.Running ? null
+        : accepted ? row with { Running = true, Sent = true }
+        : row with { Status = "failed", Running = false, NeverDispatched = true };
+
+    internal static string? TerminalFromAgent(string phase, string outcome) => (phase, outcome) switch
+    {
+        ("done", "completed") => "completed",
+        ("error", "failed") => "failed",
+        ("stopped", "cancelled") => "cancelled",
+        _ => null,
+    };
 
     private T WithStore<T>(Func<Store, T> action)
     {
