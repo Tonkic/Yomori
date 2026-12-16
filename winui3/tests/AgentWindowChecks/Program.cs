@@ -276,7 +276,7 @@ try
     using var second = await Connect();
     Require(server.ReadConditionalAck(server.CurrentGeneration!, "round6-check") is null,
         "A new session must not inherit the previous socket's ACK");
-    Require(!server.SendConditionalStop(originalGeneration, "unrelated"),
+    Require(!server.SendConditionalStop(originalGeneration, "previous-completed"),
         "Reconnect must not receive stop for an unrelated command");
     Require(server.SendConditionalStop(originalGeneration, "round6-check")
         && second.Read() is StopFrame { Id: "round6-check", Emergency: true },
@@ -426,7 +426,7 @@ sealed class FakeAgent : IDisposable
         var nonce = new byte[16];
         _writer.Write(new AuthFrame { Mac = Convert.ToBase64String(AgentKeyStore.ComputeMac(key, Convert.FromBase64String(challenge.Nonce), nonce)), AgentNonce = Convert.ToBase64String(nonce) });
         _writer.Write(new HelloFrame { AgentVersion = "3.2.5", Impl = "rust", User = user, SessionId = 73,
-            ConditionalQueueTerminal = true, LastCommandId = "round6-check" });
+            ConditionalQueueTerminal = true, LastCommandId = "previous-completed", ActiveCommandId = "round6-check" });
         if (_reader.ReadFrame() is not HelloOkFrame) throw new InvalidOperationException("Mock agent denied");
     }
 

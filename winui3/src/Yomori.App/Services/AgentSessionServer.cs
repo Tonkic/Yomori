@@ -357,7 +357,7 @@ public sealed partial class AgentSessionServer : IDisposable
         if (session is not { IsFresh: true, ConditionalQueueTerminal: true, Implementation: "rust" }) return false;
         // A reconnect may stop the original command only if the authenticated
         // Rust agent claims it in Hello. This is not evidence of cancellation.
-        if (session.Generation != generation && session.LastCommandId != id) return false;
+        if (session.Generation != generation && session.ActiveCommandId != id) return false;
         return SendStopTo(session, id, emergency: true);
     }
 
@@ -594,6 +594,7 @@ public sealed partial class AgentSessionServer : IDisposable
             Pid = hello.Pid;
             WindowsSession = hello.SessionId;
             LastCommandId = hello.LastCommandId;
+            ActiveCommandId = hello.ActiveCommandId;
             LastPhase = hello.LastPhase;
             SupportsPause = hello.SupportsPause;
             ConditionalQueueTerminal = hello.ConditionalQueueTerminal;
@@ -628,6 +629,7 @@ public sealed partial class AgentSessionServer : IDisposable
         public string Integrity { get; }
         public int Pid { get; }
         public string LastCommandId { get; }
+        public string ActiveCommandId { get; }
         public string LastPhase { get; }
         public bool SupportsPause { get; }
         public StatusFrame? LastStatus { get; set; }

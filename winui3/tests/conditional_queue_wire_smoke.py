@@ -51,15 +51,15 @@ def run(exe):
                 with conn:
                     received = queue.Queue()
 
-                    def reader():
+                    def reader(wire_conn, inbox):
                         try:
-                            with conn.makefile("rb") as wire:
+                            with wire_conn.makefile("rb") as wire:
                                 for line in wire:
-                                    received.put(json.loads(line))
+                                    inbox.put(json.loads(line))
                         except OSError:
                             pass
 
-                    threading.Thread(target=reader, daemon=True).start()
+                    threading.Thread(target=reader, args=(conn, received), daemon=True).start()
 
                     def send(**msg):
                         conn.sendall(json.dumps(msg, separators=(",", ":")).encode() + b"\n")
@@ -75,15 +75,20 @@ def run(exe):
                                 return item
                         raise AssertionError("no matching wire state")
 
-                    challenge = secrets.token_bytes(32)
-                    send(type="challenge", id="", nonce=base64.b64encode(challenge).decode())
-                    auth = until(lambda m: m["type"] == "auth")
-                    expected = hmac.digest(key, challenge + base64.b64decode(auth["agentNonce"]), "sha256")
-                    assert hmac.compare_digest(base64.b64decode(auth["mac"]), expected)
-                    hello = until(lambda m: m["type"] == "hello")
-                    assert hello["impl"] == "rust" and hello["conditionalQueueTerminal"] is True
+                    def handshake():
+                        challenge = secrets.token_bytes(32)
+                        send(type="challenge", id="", nonce=base64.b64encode(challenge).decode())
+                        auth = until(lambda m: m["type"] == "auth")
+                        expected = hmac.digest(key, challenge + base64.b64decode(auth["agentNonce"]), "sha256")
+                        assert hmac.compare_digest(base64.b64decode(auth["mac"]), expected)
+                        hello = until(lambda m: m["type"] == "hello")
+                        assert hello["impl"] == "rust" and hello["conditionalQueueTerminal"] is True
+                        send(type="hello_ok", id="", serverVersion="isolated-wire-review", heartbeatSeconds=1)
+                        return hello
+
+                    hello = handshake()
+                    assert not hello.get("activeCommandId")
                     evidence["agent_version"] = hello["agentVersion"]
-                    send(type="hello_ok", id="", serverVersion="isolated-wire-review", heartbeatSeconds=1)
 
                     def command(id_, seconds):
                         send(type="command", id=id_, tasks=[dict(enabled=True, name="isolated wait",
@@ -113,6 +118,35 @@ def run(exe):
                     terminal("0f0000000003", "completed", "done")
                     assert not any(m["type"] == "status" and m["id"] == "0f0000000002" for m in history)
                     evidence["cases"].append({"case": "busy_rejection", "ack": False, "runner_frames": 0})
+                    time.sleep(.3)
+                    command("0f0000000004", 30)
+                    assert ack("0f0000000004") is True
+                    until(lambda m: m["type"] == "status" and m["id"] == "0f0000000004")
+                    conn.shutdown(socket.SHUT_RDWR)
+                    conn.close()
+                    conn, _ = server.accept()
+                    with conn:
+                        received = queue.Queue()
+                        threading.Thread(target=reader, args=(conn, received), daemon=True).start()
+                        hello = handshake()
+                        assert hello["activeCommandId"] == "0f0000000004"
+                        assert hello["lastCommandId"] == "0f0000000003"
+                        send(type="stop", id=hello["activeCommandId"], emergency=True)
+                        # The command's terminal frame belongs to the original socket.
+                        # On a replacement socket the controller keeps receipt protection.
+                        # This deliberate test disconnect verifies only the agent effect.
+                        time.sleep(1)
+                        conn.shutdown(socket.SHUT_RDWR)
+                    conn, _ = server.accept()
+                    with conn:
+                        received = queue.Queue()
+                        threading.Thread(target=reader, args=(conn, received), daemon=True).start()
+                        hello = handshake()
+                        assert not hello.get("activeCommandId")
+                        assert (hello["lastCommandId"], hello["lastPhase"]) == ("0f0000000004", "stopped")
+                        evidence["cases"].append({"case": "active_reconnect_stop", "active_id_matched": True,
+                                                  "historic_id_distinct": True, "agent_stopped": True,
+                                                  "controller_receipt_verified": False})
             finally:
                 if proc.poll() is None:
                     proc.terminate()

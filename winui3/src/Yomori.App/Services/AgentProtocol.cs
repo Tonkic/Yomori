@@ -86,6 +86,9 @@ public sealed class HelloFrame : AgentFrame
     [JsonPropertyName("lastCommandId")]
     public string LastCommandId { get; set; } = "";
 
+    [JsonPropertyName("activeCommandId")]
+    public string ActiveCommandId { get; set; } = "";
+
     [JsonPropertyName("lastPhase")]
     public string LastPhase { get; set; } = "";
 
@@ -476,6 +479,7 @@ public static class AgentProtocol
                 fields["integrity"] = f.Integrity;
                 fields["pid"] = f.Pid;
                 fields["lastCommandId"] = f.LastCommandId;
+                if (!string.IsNullOrEmpty(f.ActiveCommandId)) fields["activeCommandId"] = f.ActiveCommandId;
                 fields["lastPhase"] = f.LastPhase;
                 fields["supportsPause"] = f.SupportsPause;
                 break;

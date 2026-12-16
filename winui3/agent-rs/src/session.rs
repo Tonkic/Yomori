@@ -167,6 +167,11 @@ fn once(config: &SessionConfig, shared: &Arc<Shared>) -> Result<String, String> 
         .map(|pair| pair.clone())
         .unwrap_or_default();
 
+    // Only the active stop slot identifies a command that may still be running.
+    let active_command_id = shared.stop.lock().ok()
+        .and_then(|slot| slot.as_ref().map(|(id, _)| id.clone()))
+        .unwrap_or_default();
+
     // 协议顺序固定：challenge → auth → hello → hello_ok。
     tx.send(Frame::Hello {
         id: String::new(),
@@ -177,6 +182,7 @@ fn once(config: &SessionConfig, shared: &Arc<Shared>) -> Result<String, String> 
         integrity: config.integrity.clone(),
         pid: std::process::id() as i32,
         last_command_id,
+        active_command_id,
         last_phase,
         supports_pause: true,
         conditional_queue_terminal: true,

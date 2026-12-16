@@ -93,6 +93,8 @@ pub enum Frame {
         pid: i32,
         #[serde(rename = "lastCommandId", default)]
         last_command_id: String,
+        #[serde(rename = "activeCommandId", default, skip_serializing_if = "String::is_empty")]
+        active_command_id: String,
         #[serde(rename = "lastPhase", default)]
         last_phase: String,
         #[serde(rename = "supportsPause", default, skip_serializing_if = "is_false")]
