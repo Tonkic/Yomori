@@ -503,12 +503,32 @@ public sealed partial class YomoriMcpServer : IDisposable
 
         var call = new McpCallFrame { Op = "observe", MaxWidth = args.MaxWidth is > 0 ? Math.Clamp(args.MaxWidth.Value, 64, 3840) : 0 };
         if (args.Xywh is { Length: 4 } xywh) (call.X, call.Y, call.Width, call.Height) = (xywh[0], xywh[1], xywh[2], xywh[3]);
-        var bridge = await FrameBridgeAsync(ch.Id, ch.Server).ConfigureAwait(false);
-        var reply = bridge is not null
-            ? (await CapturePngAsync(ch.Id, ch.Server, bridge, null, args.Xywh, call.MaxWidth, null).ConfigureAwait(false)).Reply
-            : await ch.Server.CallMcpAsync(call, TimeSpan.FromSeconds(10), CancellationToken.None).ConfigureAwait(false);
-        if (bridge is null && await FrameBridgeAsync(ch.Id, ch.Server).ConfigureAwait(false) is not null)
-            return Err("截图时连接方式已改变");
+        McpReplyFrame reply;
+        if (ClientModes.IsDirectGpu(ch.Mode))
+        {
+            try { reply = await CaptureDesktopSnapshotAsync(ch.Id, ch.Server, args.Xywh, call.MaxWidth).ConfigureAwait(false); }
+            catch (InvalidOperationException error)
+            {
+                // Fail closed; do not return a cached screenshot, switch modes, or
+                // require the user to activate the WinUI preview to satisfy this call.
+                FailureLog.Write("mcp-desktop.snapshot", code: error.HResult, localOnly: true, coalesce: true);
+                return Err(error.Message);
+            }
+            catch (OperationCanceledException error)
+            {
+                FailureLog.Write("mcp-desktop.snapshot-cancelled", code: error.HResult, localOnly: true, coalesce: true);
+                return Err("MCP_DESKTOP_SNAPSHOT_CANCELLED");
+            }
+        }
+        else
+        {
+            var bridge = await FrameBridgeAsync(ch.Id, ch.Server).ConfigureAwait(false);
+            reply = bridge is not null
+                ? (await CapturePngAsync(ch.Id, ch.Server, bridge, null, args.Xywh, call.MaxWidth, null).ConfigureAwait(false)).Reply
+                : await ch.Server.CallMcpAsync(call, TimeSpan.FromSeconds(10), CancellationToken.None).ConfigureAwait(false);
+            if (bridge is null && await FrameBridgeAsync(ch.Id, ch.Server).ConfigureAwait(false) is not null)
+                return Err("截图时连接方式已改变");
+        }
         if (reply.Ok && string.IsNullOrEmpty(reply.Data))
             FailureLog.Write("mcp-desktop.empty-screenshot", correlation: call.Id);
         if (!reply.Ok || string.IsNullOrEmpty(reply.Data)) return Err(string.IsNullOrEmpty(reply.Error) ? "未返回有效截图" : reply.Error);

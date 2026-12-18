@@ -386,9 +386,15 @@ fn once(config: &SessionConfig, shared: &Arc<Shared>) -> Result<String, String> 
                 let window_operation = matches!(call.op.as_str(), "windows_list" | "window_v2_action"
                     | "window_activate" | "window_activate_capabilities" | "observe_window" | "window_input");
                 let gpu_operation = matches!(call.op.as_str(), "gpu_v2_info" | "gpu_v2_read" | "gpu_v2_png" | "gpu_v2_confirm"
-                    | "gpu_window_info" | "gpu_window_read" | "gpu_info" | "gpu_read" | "gpu_control" | "gpu_png" | "gpu_confirm");
+                    | "gpu_window_info" | "gpu_window_read" | "gpu_info" | "gpu_read" | "gpu_control" | "gpu_png" | "gpu_confirm"
+                    | "gpu_desktop_snapshot_info" | "gpu_desktop_snapshot_png");
                 let reply = match call.op.as_str() {
                     "window_v2_capabilities" => desktop::reply_data(call.id,"window_v2".into()),
+                    "gpu_desktop_snapshot_info" | "gpu_desktop_snapshot_png" => {
+                        let epoch = owner.window_input.lock().unwrap().epoch();
+                        windows.gpu_desktop_snapshot(&call, || !closed.load(Ordering::Acquire)
+                            && !abort_mcp.load(Ordering::Acquire) && owner.window_input.lock().unwrap().epoch() == epoch)
+                    }
                     "windows_list" | "window_v2_action" => {
                         let exe=process_exe.as_deref().unwrap_or_default();
                         let result=if call.op=="windows_list" {windows.list_windows(exe)} else {

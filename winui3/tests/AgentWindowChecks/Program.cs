@@ -457,6 +457,27 @@ try
     other.Reply(otherDown, true, "");
     Require((await otherInput).Ok, "Directed stop must not invalidate input on another connection");
 
+    // A stopped connection's pending monitor frame never gets attributed to a
+    // healthy neighboring channel. These use the actual authenticated TCP dispatcher.
+    var snapEpoch = server.CaptureEpoch(generation2!)!.Value;
+    var otherSnapEpoch = otherServer.CaptureEpoch(otherGeneration!)!.Value;
+    McpCallFrame Snapshot() => new() { Op = "gpu_desktop_snapshot_png", Text = "fixture-private-slot", Key = "123", Width = 320, Height = 180 };
+    var firstSnapshot = server.CaptureGpuAsync(Snapshot(), generation2, deadline.Token, snapEpoch);
+    var firstSnapshotCall = second.Expect("gpu_desktop_snapshot_png");
+    var otherSnapshot = otherServer.CaptureGpuAsync(Snapshot(), otherGeneration, deadline.Token, otherSnapEpoch,
+        validateReply: r => FrameReplyValidation.CheckCapture(r, 320, 180, 0, null, false));
+    var otherSnapshotCall = other.Expect("gpu_desktop_snapshot_png");
+    Require(firstSnapshotCall.ProcessExe is null && otherSnapshotCall.ProcessExe is null
+        && firstSnapshotCall.WindowInput is null && otherSnapshotCall.WindowInput is null,
+        "Monitor snapshot must not contain a window or input operation");
+    server.RevokeCaptures();
+    McpReplyFrame Packet() => new() { Ok = true, Width = 320, Height = 180, SourceWidth = 320, SourceHeight = 180,
+        FrameSeq = 19, Data = "19", CapturedAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() };
+    second.Reply(firstSnapshotCall, Packet());
+    other.Reply(otherSnapshotCall, Packet());
+    await ExpectRejection(firstSnapshot);
+    Require((await otherSnapshot).Generation == otherGeneration, "Another channel's snapshot was retired with the stopped channel");
+
     var inFlight = server.WindowInputAsync(generation2!, Press(), deadline.Token);
     second.Expect("window_input");
     using var third = await Connect();
@@ -544,6 +565,16 @@ static async Task CheckGpuReplies(AgentSessionServer server, FakeAgent agent, st
     ExpectFailure(() => FrameReplyValidation.CheckCapture(source, width, height, 17, "expected-binding", allowMissingBinding: false));
     var probe = new McpReplyFrame { Id = "bbb222bbb222", Data = "123", Width = width, Height = height, SourceWidth = width, SourceHeight = height };
     Require(FrameReplyValidation.CheckProbe(probe, 123, false, width, height) == 123, "Valid GPU probe rejected");
+    Require(FrameReplyValidation.CheckDesktopSnapshotProbe(probe) == 123, "Agent hardware snapshot probe rejected");
+    probe.Data = "0123";
+    ExpectFailure(() => FrameReplyValidation.CheckDesktopSnapshotProbe(probe));
+    probe.Data = "123";
+    probe.WindowBinding = "old-window";
+    ExpectFailure(() => FrameReplyValidation.CheckDesktopSnapshotProbe(probe));
+    probe.WindowBinding = null;
+    probe.FrameSeq = 1;
+    ExpectFailure(() => FrameReplyValidation.CheckDesktopSnapshotProbe(probe));
+    probe.FrameSeq = 0;
     probe.Width = probe.SourceWidth = int.MaxValue;
     ExpectFailure(() => FrameReplyValidation.CheckProbe(probe, 456, true, 0, 0));
 
