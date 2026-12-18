@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Yomori.Models;
 
@@ -109,7 +110,24 @@ public sealed partial class YomoriMcpServer
         Status(await Call(task, new { action = "create", projectId, channelId, entryId = "x", args = "ignored" }), "invalid_arguments");
         Status(await Call(task, new { action = "create", projectId, channelId = "missing", entryId = "x" }), "invalid_channel");
         using (ScriptTransferGate.TryEnter()) Status(await Call(package, new { action = "download", projectId }), "busy");
+        var sra = await Call(package, new { action = "download", projectId = "sra" });
+        Status(sra, "confirmation_required");
+        var sraPreview = sra.GetProperty("preview");
+        Check(Prop(sraPreview, "asset") == "StarRailAssistant_v1.0.0.zip"
+            && Prop(sraPreview, "sha256").Length == 64, "official SRA full package");
+        UpdateService.ForeignAsset = true;
         Status(await Call(package, new { action = "download", projectId = "sra" }), "manual_required");
+        UpdateService.ForeignAsset = false;
+        UpdateService.MissingDigest = true;
+        Status(await Call(package, new { action = "download", projectId }), "unverified_package");
+        UpdateService.MissingDigest = false;
+        var firstPin = Prop(await Call(package, new { action = "download", projectId }), "confirmation");
+        UpdateService.DigestOverride = new string('A', 64);
+        Status(await Call(package, new { action = "download", projectId, confirmation = firstPin }), "stale");
+        var badPin = Prop(await Call(package, new { action = "download", projectId }), "confirmation");
+        Status(await Wait(await Call(package, new { action = "download", projectId, confirmation = badPin })), "hash_mismatch");
+        Check(!Directory.EnumerateFileSystemEntries(PackageRoot).Any(), "bad digest left files");
+        UpdateService.DigestOverride = null;
         _vm.Config.PreferMirrorChyanForScripts = true;
         var mirror = await Call(package, new { action = "download", projectId = "sra" });
         Status(mirror, "confirmation_required");
@@ -250,7 +268,23 @@ internal static class MirrorChyanUpdate
 internal static class UpdateService
 {
     internal static string Version = "v1.0.0";
-    internal static bool BlockDownload;
+    internal static bool BlockDownload, ForeignAsset, MissingDigest;
+    internal static string? DigestOverride;
+
+    private static byte[] Payload(bool executable)
+    {
+        if (executable) return File.ReadAllBytes(Environment.ProcessPath!);
+        using var stream = new MemoryStream();
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            var entry = zip.CreateEntry(OneDragonInstallation.RuntimeLauncher);
+            entry.LastWriteTime = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            using var output = entry.Open();
+            using var input = File.OpenRead(Environment.ProcessPath!);
+            input.CopyTo(output);
+        }
+        return stream.ToArray();
+    }
     internal static HttpClient NetworkClient(UpdateNetworkSettings network, bool allowAutoRedirect = true) =>
         throw new InvalidOperationException("Runner checks do not fetch adaptation releases.");
 
@@ -262,23 +296,33 @@ internal static class UpdateService
         {
             "AliceJump/ok-end-field" => $"ok-ef-win32-China-setup-{Version}.exe",
             "OneDragon-Anything/ZenlessZoneZero-OneDragon" => $"ZenlessZoneZero-OneDragon-{Version}-WithRuntime-Full.zip",
+            "Shasnow/StarRailAssistant" => $"StarRailAssistant_{Version}.zip",
             _ => throw new InvalidOperationException("Unexpected repository"),
         };
-        var url = $"https://github.com/{repository}/releases/download/{Version}/{name}";
+        var url = $"https://github.com/{(ForeignAsset ? "another/project" : repository)}/releases/download/{Version}/{name}";
+        var sha = DigestOverride ?? Convert.ToHexString(SHA256.HashData(Payload(name.EndsWith(".exe", StringComparison.Ordinal))));
+        var digest = MissingDigest ? null : "sha256:" + sha;
+        if (repository == "Shasnow/StarRailAssistant")
+        {
+            var variant = $"StarRailAssistant_Core_{Version}.zip";
+            return Task.FromResult<JsonDocument?>(JsonSerializer.SerializeToDocument(new
+            {
+                tag_name = Version,
+                assets = new[] { new { name = variant, browser_download_url = $"https://github.com/{repository}/releases/download/{Version}/{variant}", digest },
+                    new { name, browser_download_url = url, digest } }
+            }));
+        }
         return Task.FromResult<JsonDocument?>(JsonSerializer.SerializeToDocument(new
-            { tag_name = Version, assets = new[] { new { name, browser_download_url = url } } }));
+            { tag_name = Version, assets = new[] { new { name, browser_download_url = url, digest } } }));
     }
     internal static async Task<(bool Ok, string Message)> DownloadAsync(string url, string path,
         UpdateNetworkSettings network, IProgress<double> progress, CancellationToken token, TimeSpan timeout,
-        string? expectedSha256, string? correlation = null)
+        string? expectedSha256, string? correlation = null, bool? mirrorDelivery = null)
     {
         if (BlockDownload) await Task.Delay(Timeout.Infinite, token);
-        if (url.EndsWith(".exe", StringComparison.Ordinal)) File.Copy(Environment.ProcessPath!, path);
-        else
-        {
-            using var zip = ZipFile.Open(path, ZipArchiveMode.Create);
-            zip.CreateEntryFromFile(Environment.ProcessPath!, OneDragonInstallation.RuntimeLauncher);
-        }
+        if (expectedSha256 is null || mirrorDelivery is not false)
+            throw new InvalidOperationException("An upstream transfer must be pinned and not be marked as a mirror download.");
+        await File.WriteAllBytesAsync(path, Payload(url.EndsWith(".exe", StringComparison.Ordinal)), token);
         return (true, "");
     }
 }

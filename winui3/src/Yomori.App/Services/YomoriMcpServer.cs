@@ -131,7 +131,7 @@ public sealed partial class YomoriMcpServer : IDisposable
     private readonly bool _envDisabled, _envEnabled;
     private readonly int? _envPort;
     private static string McpMaterialRoot => Path.Combine(AppPaths.BaseDir, "gui_profiles");
-    private static readonly string PackageRoot = Path.Combine(
+    private string PackageRoot { get; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Yomori", "ScriptPackages");
     private readonly string _sessionId = Guid.NewGuid().ToString("N");
     private readonly object _lifecycleGate = new();
@@ -151,6 +151,16 @@ public sealed partial class YomoriMcpServer : IDisposable
         _envPort = int.TryParse(Environment.GetEnvironmentVariable("YOMORI_MCP_PORT"), out var p) && p is >= 1024 and <= 65535 ? p : null;
         _enabled = !_envDisabled && (_envEnabled || vm.Config.McpEnabled);
         _port = _envPort ?? Math.Clamp(vm.Config.McpPort, 1024, 65535);
+    }
+
+    // Used by Windows verification hosts, never by JSON-RPC or application settings.
+    internal YomoriMcpServer(MainViewModel vm, DispatcherQueue dispatcher, Action<string> log,
+        string packageRoot, ScriptPackageTestTransport transport) : this(vm, dispatcher, log)
+    {
+        if (!ScriptSetup.LocalPath(packageRoot) || Path.Exists(packageRoot))
+            throw new ArgumentException("The isolated package root must be a new local directory.", nameof(packageRoot));
+        PackageRoot = packageRoot;
+        _scriptPackageTestTransport = transport;
     }
 
     public string Endpoint => $"http://127.0.0.1:{_port}/mcp/";
