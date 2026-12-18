@@ -7,6 +7,7 @@ namespace Yomori.Services;
 internal sealed record QueueOperation(string Controller, string OperationId, string? RequestDigest, string? RunId,
     string Status, string Owner, string? CommandId = null, bool Running = false, bool NeverDispatched = false, bool Sent = false)
 {
+    internal bool MatchesRun(string? expectedRun) => expectedRun is null || RunId == expectedRun;
     public bool Terminal => Status is "completed" or "failed" or "cancelled" or "conflict" or "rejected";
     public object Public(string owner) => new
     {
@@ -112,7 +113,7 @@ internal sealed class ConditionalQueueJournal(string path)
             Save(s);
             return old;
         }
-        if (expectedRun is not null && expectedRun != old.RunId) return null;
+        if (!old.MatchesRun(expectedRun)) return null;
         if (old.Terminal || old.Owner != owner || old.CommandId is not null) return old;
         var next = old with { Status = "cancelled", NeverDispatched = true };
         s.Operations[id] = next;

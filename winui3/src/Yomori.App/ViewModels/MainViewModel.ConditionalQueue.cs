@@ -8,7 +8,9 @@ public sealed partial class MainViewModel
 {
     internal sealed record QueueTarget(string task_id, string channel_id, string binding_digest);
     internal sealed record QueueRequest(string controller_id, string operation_id, string contract, string revision,
-        string finish_digest, QueueTarget[] tasks);
+        string finish_digest, QueueTarget[] tasks,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        string? scope_channel = null);
     private sealed record QueueRow(string task_id, string channel_id, string task_ref, string binding_digest);
     private sealed record QueuePlan(string Revision, string Finish, QueueRow[] Rows, ExecutionPlan? Frozen,
         AgentSessionGateway? Gateway, string? Generation, string? Blocker);
@@ -33,10 +35,16 @@ public sealed partial class MainViewModel
         }
     }
 
-    private QueuePlan BuildConditionalPlan()
+    private QueuePlan BuildConditionalPlan(string? scopeChannel = null)
     {
         var all = Tasks.ToArray();
-        var positions = all.Select((t, index) => (t, index));
+        var channels = Config.Rdp.Channels.ToArray();
+        var validScope = ConditionalQueueScope.IsValid(scopeChannel, channels.Select(c => c.Id));
+        var positions = all.Select((t, index) => (t, index))
+            .Where(x => validScope && ConditionalQueueScope.Includes(scopeChannel, x.t.ChannelId)).ToArray();
+        var scopedTasks = positions.Select(x => x.t).ToArray();
+        if (scopeChannel is not null)
+            channels = channels.Where(c => validScope && ConditionalQueueScope.Includes(scopeChannel, c.Id)).ToArray();
         var rows = positions.Where(x => x.t.Enabled && x.t.IsScriptTask)
             .Select(x =>
             {
@@ -47,18 +55,18 @@ public sealed partial class MainViewModel
                 return new QueueRow(x.t.McpTaskId ?? "", x.t.ChannelId, ScriptSetup.LegacyTaskRef(x.index, x.t),
                     ConditionalQueueJournal.Digest(binding));
             }).ToArray();
-        var channels = Config.Rdp.Channels.ToArray();
-        var finish = all.Where(t => t.IsFinishTask && t.Enabled)
+        var finish = scopedTasks.Where(t => t.IsFinishTask && t.Enabled)
             .Select(t => new { channel_id = t.ChannelId, action = t.PostTaskAction, t.Order }).ToArray();
         var finishDigest = ConditionalQueueJournal.Digest(finish);
         var flags = new { RdpSettings.Enabled, Config.LocalExecutionEnabled, Config.ShutdownAfterDone,
             Config.AutoExitAfterDone, RdpSettings.AutoReturnToControllerSession, RdpSettings.UuSessionFixEnabled,
             Config.EnableTimeoutScreenshot, Config.EnableLogErrorScreenshot };
         var configDigest = ConditionalQueueJournal.Digest(new { rows, finishDigest, flags,
-            order = all.Select(t => new { t.Order, t.Enabled, t.McpTaskId, t.TaskKind }),
+            order = scopedTasks.Select(t => new { t.Order, t.Enabled, t.McpTaskId, t.TaskKind }),
             channelDigests = channels.Select(c => ConditionalQueueJournal.Digest(c.Clone())) });
         string? blocker = null;
-        if (rows.Length is < 1 or > 128 || rows.Any(r => !ConditionalQueueJournal.Token(r.task_id))
+        if (!validScope) blocker = "invalid_scope_channel";
+        else if (rows.Length is < 1 or > 128 || rows.Any(r => !ConditionalQueueJournal.Token(r.task_id))
             || rows.Select(r => r.task_id).Distinct(StringComparer.Ordinal).Count() != rows.Length)
             blocker = "task_ids_unavailable";
         else if (IsRunning || IsRdpBusy || _pendingScriptStarts > 0 || ScriptTransferGate.BlocksStart)
@@ -66,9 +74,9 @@ public sealed partial class MainViewModel
         else if (!RdpSettings.Enabled || Config.ShutdownAfterDone || Config.AutoExitAfterDone
             || RdpSettings.AutoReturnToControllerSession || RdpSettings.UuSessionFixEnabled
             || finish.Any(t => t.action != SessionFinishModes.Keep)
-            || all.Any(t => t.Enabled && !t.IsScriptTask && !t.IsFinishTask))
+            || scopedTasks.Any(t => t.Enabled && !t.IsScriptTask && !t.IsFinishTask))
             blocker = "unsupported_side_effect";
-        var plan = RdpChannelPlanner.Plan(all.Select(t => t.Clone()), channels.Select(c => c.Clone()).ToArray(),
+        var plan = RdpChannelPlanner.Plan(scopedTasks.Select(t => t.Clone()), channels.Select(c => c.Clone()).ToArray(),
             RdpSettings.Enabled, localEnabled: Config.LocalExecutionEnabled);
         // First integration deliberately proves one already-online local channel before multi-channel rollout.
         if (blocker is null && (rows.Select(x => x.channel_id).Distinct(StringComparer.Ordinal).Count() != 1
@@ -89,8 +97,10 @@ public sealed partial class MainViewModel
                 || !SupportsApprovedTasks(gateway, plan.ToLaunch[0].Tasks))
                 blocker = "channel_agent_not_ready";
         }
-        return new(ConditionalQueueJournal.Digest(new { configDigest, generation }), finishDigest, rows,
-            blocker is null ? plan : null, gateway, generation, blocker);
+        var revision = scopeChannel is null
+            ? ConditionalQueueJournal.Digest(new { configDigest, generation })
+            : ConditionalQueueJournal.Digest(new { configDigest, generation, scope_channel = scopeChannel });
+        return new(revision, finishDigest, rows, blocker is null ? plan : null, gateway, generation, blocker);
     }
 
     private bool SupportsApprovedTasks(AgentSessionGateway gateway, IEnumerable<TaskConfig> tasks)
@@ -108,7 +118,7 @@ public sealed partial class MainViewModel
 
     internal object ConditionalIdentity() => new { controller_id = QueueJournal.Controller() };
 
-    internal object ConditionalSnapshot(bool prepare = false)
+    internal object ConditionalSnapshot(bool prepare = false, string? scopeChannel = null)
     {
         if (prepare && !IsRunning && _pendingScriptStarts == 0 && !BlocksManualQueueStart())
         {
@@ -127,13 +137,13 @@ public sealed partial class MainViewModel
                 throw new IOException("Task identity migration could not be persisted.");
             }
         }
-        var snapshot = BuildConditionalPlan();
+        var snapshot = BuildConditionalPlan(scopeChannel);
         var blocked = BlocksManualQueueStart();
         return new { contract = ConditionalQueueJournal.Contract, controller_id = QueueJournal.Controller(),
             revision = snapshot.Revision, finish_digest = snapshot.Finish, tasks = snapshot.Rows,
             executable = snapshot.Frozen is not null && !blocked,
             blocker = snapshot.Blocker ?? (blocked ? "unresolved_operation" : null),
-            finish_policy = "keep", max_channels = 1 };
+            finish_policy = "keep", max_channels = 1, scope_channel = scopeChannel };
     }
 
     internal object? ConditionalStart(QueueRequest request)
@@ -142,7 +152,7 @@ public sealed partial class MainViewModel
             || request.contract != ConditionalQueueJournal.Contract || request.tasks is not { Length: >= 1 and <= 128 }
             || request.tasks.Any(t => t is null) || request.revision is not { Length: 64 }
             || request.finish_digest is not { Length: 64 }) return null;
-        var snap = BuildConditionalPlan();
+        var snap = BuildConditionalPlan(request.scope_channel);
         var targets = snap.Rows.Select(r => new QueueTarget(r.task_id, r.channel_id, r.binding_digest));
         var eligible = snap.Frozen is not null && _boundQueue is null && request.revision == snap.Revision
             && request.finish_digest == snap.Finish && request.tasks.SequenceEqual(targets);
@@ -157,8 +167,12 @@ public sealed partial class MainViewModel
         return QueueJournal.Read(op.Controller, op.OperationId)?.Public(_conditionalOwner);
     }
 
-    internal object? ConditionalReceipt(string controller, string operationId) =>
-        ConditionalQueueJournal.Token(operationId) ? QueueJournal.Read(controller, operationId)?.Public(_conditionalOwner) : null;
+    internal object? ConditionalReceipt(string controller, string operationId, string? expectedRun)
+    {
+        if (!ConditionalQueueJournal.Token(operationId)) return null;
+        var receipt = QueueJournal.Read(controller, operationId);
+        return receipt is not null && receipt.MatchesRun(expectedRun) ? receipt.Public(_conditionalOwner) : null;
+    }
 
     internal object? ConditionalCancel(string controller, string operationId, string? run)
     {
@@ -166,10 +180,21 @@ public sealed partial class MainViewModel
         if (receipt is null) return null;
         if (_boundQueue is { } active && active.Operation.OperationId == operationId && active.Operation.Controller == controller)
         {
-            if (receipt.Terminal)
-                Stop();
-            else if (active.CommandId is not null)
-                Stop();
+            if (active.CommandId is { } command && !receipt.Terminal)
+            {
+                // A run-bound request must never fall through to an unbound stop.
+                if (active.Gateway.Server.SendConditionalStop(active.Generation, command))
+                    _runStoppedOrError = true;
+                else
+                    AppendLog("[MCP] 无法向原任务发送停止；未决保护保持。");
+                RaisePanelChanged();
+            }
+            else if (active.CommandId is null && receipt.Terminal &&
+                ActiveRunForScope(active.ChannelId) is { } session && ReferenceEquals(session.Gateway, active.Gateway))
+            {
+                RequestScopeStop(session);
+                RaisePanelChanged();
+            }
         }
         return QueueJournal.Read(controller, operationId)?.Public(_conditionalOwner);
     }

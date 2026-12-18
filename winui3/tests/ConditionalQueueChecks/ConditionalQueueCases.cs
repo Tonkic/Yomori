@@ -9,6 +9,24 @@ internal static class ConditionalQueueCases
 
     internal static void Run()
     {
+        string[] configured = ["one", "two"];
+        Check(ConditionalQueueScope.IsValid(null, configured), "legacy scope stays unchanged");
+        Check(ConditionalQueueScope.IsValid("one", configured) && !ConditionalQueueScope.IsValid("One", configured),
+            "new scope requires the exact configured ID");
+        Check(!ConditionalQueueScope.IsValid("one", ["one", "ONE"]) && !ConditionalQueueScope.IsValid("unknown", configured),
+            "ambiguous and unknown channels must not dispatch");
+        Check(new string?[] { null, "", "one", "two", "one" }.Where(id => ConditionalQueueScope.Includes("one", id))
+            .SequenceEqual(new[] { "one", "one" }), "others and local tasks stay out of the frozen plan");
+        var wire = ConditionalQueueScope.WireValue(new { executable = true, blocker = (string?)null, run_id = (string?)null });
+        var omitNull = new System.Text.Json.JsonSerializerOptions {
+            DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
+        };
+        var encoded = System.Text.Json.JsonSerializer.Serialize(wire, omitNull);
+        using var parsed = System.Text.Json.JsonDocument.Parse(encoded);
+        Check(parsed.RootElement.GetProperty("blocker").ValueKind == System.Text.Json.JsonValueKind.Null
+            && parsed.RootElement.GetProperty("run_id").ValueKind == System.Text.Json.JsonValueKind.Null,
+            "ordinary MCP null omission must not break the conditional wire contract");
+
         var root = Path.Combine(Path.GetTempPath(), "yomori-conditional-checks-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         var path = Path.Combine(root, "receipts.json");
@@ -30,6 +48,7 @@ internal static class ConditionalQueueCases
             Check(restarted.Reserve(controller, "another", "approved", "restarted", true) is
                 ({ Status: "conflict" }, false), "pending operation blocks a second process");
             Check(!restarted.Set(controller, "same", "restarted", r => r with { Status = "completed" }), "foreign writer");
+            Check(!first!.MatchesRun("wrong-run") && first.MatchesRun(first.RunId), "receipt requires the expected run when supplied");
             Check(store.Cancel(controller, "same", "wrong-run", "owner") is null, "wrong run cannot cancel");
             Check(store.Set(controller, "same", "owner", r => r with { CommandId = "command1" }), "record before dispatch");
             Check(store.Cancel(controller, "same", first!.RunId, "owner") is { Terminal: false }, "cancel request is not proof");

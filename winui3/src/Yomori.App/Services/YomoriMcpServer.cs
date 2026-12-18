@@ -32,7 +32,7 @@ public sealed partial class YomoriMcpServer : IDisposable
     {
         Tool("yomori_status", "查询全局与通道状态",
             "查看日常任务队列进度、各远程通道连接/会话代理状态以及最新运行日志。",
-            """{"type":"object","properties":{"channel":{"type":"string","description":"可选按通道名、用户名或 ID 筛选"},"log_lines":{"type":"integer","minimum":0,"maximum":100,"description":"返回最近日志行数，默认 15"}},"additionalProperties":false}""",
+            """{"type":"object","properties":{"channel":{"type":"string","description":"可选按通道名、用户名或 ID 筛选"},"log_lines":{"type":"integer","minimum":0,"maximum":100,"description":"返回最近日志行数，默认 15"},"view":{"enum":["full","summary"],"description":"默认 full；summary 只读摘要"},"limit":{"type":"integer","minimum":1,"maximum":50,"description":"summary 每页条数，默认 10"},"cursor":{"type":"string","minLength":1,"maxLength":96,"description":"仅传上页返回的 nextCursor"}},"additionalProperties":false}""",
             readOnly: true, destructive: false, idempotent: true),
         Tool("yomori_screenshot", "截取通道桌面画面",
             "截取目标通道整帧或 xywh 局部 PNG（支持通道名/用户名/ID，单通道在线时可省略 channel）。默认返回 1:1 原始像素。",
@@ -85,7 +85,7 @@ public sealed partial class YomoriMcpServer : IDisposable
             readOnly: false, destructive: true, idempotent: false),
         Tool("yomori_tasks", "查询或控制日常任务队列",
             "查看任务清单（list），启动（start）或停止（stop）日常队列，或按名称/序号启用与禁用单个任务（enable/disable）。",
-            """{"type":"object","properties":{"action":{"type":"string","enum":["list","start","stop","enable","disable"],"description":"默认 list 查看任务；start 启动队列；stop 停止队列；enable/disable 开关单个任务"},"channel":{"type":"string","description":"list 时可选按通道筛选"},"task":{"type":"string","description":"enable/disable 时的任务名称或 1 基序号"}},"additionalProperties":false}""",
+            """{"type":"object","properties":{"action":{"type":"string","enum":["list","start","stop","enable","disable"],"description":"默认 list 查看任务；start 启动队列；stop 停止队列；enable/disable 开关单个任务"},"channel":{"type":"string","description":"list 时可选按通道筛选"},"task":{"type":"string","description":"enable/disable 时的任务名称或 1 基序号"},"view":{"enum":["full","summary"],"description":"默认 full；summary 只读摘要"},"limit":{"type":"integer","minimum":1,"maximum":50,"description":"summary 每页条数，默认 10"},"cursor":{"type":"string","minLength":1,"maxLength":96,"description":"仅传上页返回的 nextCursor"}},"additionalProperties":false}""",
             readOnly: false, destructive: false, idempotent: false),
         Tool("yomori_stop", "紧急停止输入与队列",
             "立即中断目标通道正在执行的按住/拖拽动作并释放全部鼠标与修饰键，可选同时停止日常任务队列。",
@@ -94,8 +94,8 @@ public sealed partial class YomoriMcpServer : IDisposable
     };
 
     private static readonly object ConditionalQueueTool = Tool("yomori_conditional_queue", "预览、按版本启动、查询与取消队列",
-            "需开启 MCP 控制并设置 Bearer。snapshot 只读快照；prepare 经授权保存任务 ID；identity 只读；start 提交同一快照与操作号。",
-            """{"type":"object","properties":{"action":{"enum":["snapshot","prepare","identity","start","receipt","cancel"]},"contract":{"type":"string"},"controller_id":{"type":"string"},"operation_id":{"type":"string"},"run_id":{"type":["string","null"]},"revision":{"type":"string"},"finish_digest":{"type":"string"},"tasks":{"type":"array","maxItems":128,"items":{"type":"object","properties":{"task_id":{"type":"string"},"channel_id":{"type":"string"},"binding_digest":{"type":"string"}},"required":["task_id","channel_id","binding_digest"],"additionalProperties":false}}},"required":["action"],"additionalProperties":false}""",
+            "需开启 MCP 控制并设置 Bearer。snapshot 可按精确 scope_channel 预览；start 提交同一范围、快照及操作号；receipt/cancel 定向查停。prepare 经授权保存任务 ID。",
+            """{"type":"object","properties":{"action":{"enum":["snapshot","prepare","identity","start","receipt","cancel"]},"contract":{"type":"string"},"controller_id":{"type":"string"},"operation_id":{"type":"string"},"scope_channel":{"type":"string","minLength":1,"maxLength":128},"run_id":{"type":["string","null"]},"revision":{"type":"string"},"finish_digest":{"type":"string"},"tasks":{"type":"array","maxItems":128,"items":{"type":"object","properties":{"task_id":{"type":"string"},"channel_id":{"type":"string"},"binding_digest":{"type":"string"}},"required":["task_id","channel_id","binding_digest"],"additionalProperties":false}}},"required":["action"],"additionalProperties":false}""",
             readOnly: false, destructive: true, idempotent: true);
 
     private readonly MainViewModel _vm;
@@ -412,13 +412,23 @@ public sealed partial class YomoriMcpServer : IDisposable
 
     private Task<object> StatusAsync(ToolArgs args) => OnUiAsync<object>(() =>
     {
+        if (args.View is not (null or "full" or "summary")) return Err("view 需为 full 或 summary。");
+        if (args.View != "summary" && (args.Limit is not null || args.Cursor is not null))
+            return Err("分页只用于 summary 视图。");
+        if (args.View == "summary" && args.LogLines is not (null or 0)) return Err("summary 不读取日志；请使用 full。");
         var list = ListRuntimesUnsafe();
+        string? filterId = null;
         if (!string.IsNullOrWhiteSpace(args.EffectiveChannel))
         {
             var m = MatchChannelUnsafe(list, args.EffectiveChannel, preferConnected: false);
             if (m.Channel is null) return Err(m.Error);
             list = new List<ChannelRt> { m.Channel };
+            filterId = m.Channel.Id;
         }
+        if (args.View == "summary")
+            return BrowseReply(McpBrowse.Channels(filterId, list.Select(rt => new McpBrowse.ChannelRow(rt.Id,
+                rt.ConfiguredName, rt.State, rt.AgentOnline, rt.McpReady)).ToArray(), BrowseTaskRows(),
+                _vm.IsRunning, _vm.PanelHasAbnormal, _vm.Config.McpAllowControl, args.Limit, args.Cursor));
         var channels = list.Select(rt => new
         {
             id = rt.Id, name = rt.Name, user = rt.User, state = rt.State, clientMode = rt.Mode,
@@ -681,27 +691,37 @@ public sealed partial class YomoriMcpServer : IDisposable
         static string Text(JsonElement data, string name) => data.TryGetProperty(name, out var prop)
             && prop.ValueKind == JsonValueKind.String ? prop.GetString() ?? "" : "";
         var action = field.GetString();
+        string? scope = null;
+        if (args.TryGetProperty("scope_channel", out var scopeField))
+        {
+            if (action is not ("snapshot" or "start") || scopeField.ValueKind != JsonValueKind.String ||
+                !ConditionalQueueJournal.Token(scopeField.GetString())) return Err("CONDITIONAL_QUEUE_INVALID_SCOPE");
+            scope = scopeField.GetString();
+        }
         var controller = Text(args, "controller_id");
         var operation = Text(args, "operation_id");
+        string? run = null;
+        if (action is "receipt" or "cancel" && args.TryGetProperty("run_id", out var runField) && runField.ValueKind != JsonValueKind.Null)
+        {
+            run = Text(args, "run_id");
+            if (!ConditionalQueueJournal.Token(run)) return Err("CONDITIONAL_QUEUE_INVALID_IDENTITY");
+        }
         if (action is not ("snapshot" or "prepare" or "identity") && (!ConditionalQueueJournal.Token(controller) || !ConditionalQueueJournal.Token(operation)))
             return Err("CONDITIONAL_QUEUE_INVALID_IDENTITY");
         try
         {
             object? value = action switch
             {
-                "snapshot" => _vm.ConditionalSnapshot(),
+                "snapshot" => _vm.ConditionalSnapshot(scopeChannel: scope),
                 "prepare" => _vm.ConditionalSnapshot(prepare: true),
                 "identity" => _vm.ConditionalIdentity(),
                 "start" => args.Deserialize<MainViewModel.QueueRequest>(JsonRead) is { } request
                     ? _vm.ConditionalStart(request) : null,
-                "receipt" => _vm.ConditionalReceipt(controller, operation),
-                "cancel" => args.TryGetProperty("run_id", out var r) && r.ValueKind != JsonValueKind.Null
-                    ? ConditionalQueueJournal.Token(Text(args, "run_id"))
-                        ? _vm.ConditionalCancel(controller, operation, Text(args, "run_id")) : null
-                    : _vm.ConditionalCancel(controller, operation, null),
+                "receipt" => _vm.ConditionalReceipt(controller, operation, run),
+                "cancel" => _vm.ConditionalCancel(controller, operation, run),
                 _ => null,
             };
-            return value is not null ? Ok(value) : Err("CONDITIONAL_QUEUE_UNVERIFIED");
+            return value is not null ? Ok(ConditionalQueueScope.WireValue(value)) : Err("CONDITIONAL_QUEUE_UNVERIFIED");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -712,6 +732,8 @@ public sealed partial class YomoriMcpServer : IDisposable
     private Task<object> TasksAsync(ToolArgs args) => OnUiAsync<object>(() =>
     {
         var act = (args.Action ?? "list").Trim().ToLowerInvariant();
+        if (act != "list" && (args.View is not null || args.Limit is not null || args.Cursor is not null))
+            return Err("view、limit、cursor 只用于 list，不会启动或修改队列。");
         if (act == "start")
         {
             if (ScriptTransferGate.BlocksStart) return Err("脚本正在下载或更新，请稍后再启动");
@@ -739,6 +761,9 @@ public sealed partial class YomoriMcpServer : IDisposable
             return Ok(new { name = hit.DisplayName, enabled = hit.Enabled, channel = hit.ChannelDisplay });
         }
         if (act != "list") return Err($"未知 tasks 动作：{act}");
+        if (args.View is not (null or "full" or "summary")) return Err("view 需为 full 或 summary。");
+        if (args.View != "summary" && (args.Limit is not null || args.Cursor is not null))
+            return Err("分页只用于 summary 视图。");
 
         string? filterId = null;
         if (!string.IsNullOrWhiteSpace(args.EffectiveChannel))
@@ -747,13 +772,25 @@ public sealed partial class YomoriMcpServer : IDisposable
             if (matched.Channel is null) return Err(matched.Error);
             filterId = matched.Channel.Id;
         }
-        var tasks = _vm.Config.Tasks
-            .Where(t => t is not null && !string.Equals(t.TaskKind, TaskKinds.Finish, StringComparison.OrdinalIgnoreCase))
+        if (args.View == "summary")
+        {
+            if (string.IsNullOrEmpty(filterId)) return Err("任务摘要需指定一个通道。");
+            return BrowseReply(McpBrowse.Tasks(filterId, BrowseTaskRows(), _vm.IsRunning, args.Limit, args.Cursor));
+        }
+        var tasks = QueueBrowseTasks()
             .Select((t, i) => new { index = i + 1, name = t!.DisplayName, enabled = t.Enabled, kind = t.TaskKind, channelId = t.ChannelId, channel = t.ChannelDisplay, badge = t.BadgeText })
             .Where(t => filterId is null || string.Equals(t.channelId, filterId, StringComparison.OrdinalIgnoreCase))
             .ToList();
         return Ok(new { isRunning = _vm.IsRunning, currentTask = _vm.PanelCurrentTask, progress = _vm.PanelProgressText, tasks });
     });
+
+    private IEnumerable<TaskConfig> QueueBrowseTasks() => _vm.Config.Tasks
+        .Where(t => t is not null && !string.Equals(t.TaskKind, TaskKinds.Finish, StringComparison.OrdinalIgnoreCase));
+
+    private McpBrowse.TaskRow[] BrowseTaskRows() => QueueBrowseTasks()
+        .Select((t, i) => new McpBrowse.TaskRow(i + 1, t.ChannelId, t.DisplayName, t.Enabled, t.TaskKind)).ToArray();
+
+    private static object BrowseReply(McpBrowse.Result result) => result.Error is string error ? Err(error) : Ok(result.Data!);
 
     private async Task<object> StopAsync(ToolArgs args)
     {
@@ -820,7 +857,7 @@ public sealed partial class YomoriMcpServer : IDisposable
                 _ => RdpSessionService.IsSessionActive(c.User) ? "Connected" : "Disconnected",
             },
         };
-        return new ChannelRt(c.Id, c.DisplayName, c.User, state, mode, srv?.IsOnline == true, srv?.Implementation ?? "", srv?.AgentVersion ?? "", srv?.Integrity ?? "", srv?.SupportsMcpDesktop == true, c.DesktopWidth, c.DesktopHeight, srv);
+        return new ChannelRt(c.Id, c.DisplayName, c.User, state, mode, srv?.IsOnline == true, srv?.Implementation ?? "", srv?.AgentVersion ?? "", srv?.Integrity ?? "", srv?.SupportsMcpDesktop == true, c.DesktopWidth, c.DesktopHeight, srv, c.Name);
     }
 
     private Task<T> OnUiAsync<T>(Func<T> fn)
@@ -851,12 +888,15 @@ public sealed partial class YomoriMcpServer : IDisposable
     private static object Ok(object data) => new { content = new[] { new { type = "text", text = JsonSerializer.Serialize(data, JsonWrite) } }, structuredContent = data };
     private static object Err(string message) => new { isError = true, content = new[] { new { type = "text", text = message } } };
 
-    private sealed record ChannelRt(string Id, string Name, string User, string State, string Mode, bool AgentOnline, string AgentImpl, string AgentVersion, string AgentIntegrity, bool McpReady, int Width, int Height, AgentSessionServer? Server);
+    private sealed record ChannelRt(string Id, string Name, string User, string State, string Mode, bool AgentOnline, string AgentImpl, string AgentVersion, string AgentIntegrity, bool McpReady, int Width, int Height, AgentSessionServer? Server, string ConfiguredName);
     private sealed record ToolArgs
     {
         [JsonPropertyName("channel")] public string? Channel { get; init; }
         [JsonPropertyName("channel_id")] public string? ChannelId { get; init; }
         [JsonPropertyName("task")] public string? Task { get; init; }
+        [JsonPropertyName("view")] public string? View { get; init; }
+        [JsonPropertyName("limit")] public int? Limit { get; init; }
+        [JsonPropertyName("cursor")] public string? Cursor { get; init; }
         [JsonPropertyName("log_lines")] public int? LogLines { get; init; }
         [JsonPropertyName("disconnect")] public bool? Disconnect { get; init; }
         [JsonPropertyName("stop_queue")] public bool? StopQueue { get; init; }

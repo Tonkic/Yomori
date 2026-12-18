@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/Yomori.App/Services/ConditionalQueueJournal.cs" Link="ConditionalQueueJournal.cs" />
+    <Compile Include="../../src/Yomori.App/Services/ConditionalQueueScope.cs" Link="ConditionalQueueScope.cs" />
   </ItemGroup>
 </Project>
