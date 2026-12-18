@@ -8,6 +8,21 @@ public sealed partial class MainViewModel
     internal bool CanEditMcpConfiguration => CanEditScripts && !IsRdpBusy
         && !ScriptTransferGate.BlocksStart && !BlocksManualQueueStart();
 
+    internal byte[]? ReadManagedScriptSettingsBaseline() => Config.ManagedScriptProfiles is { } profiles
+        ? ManagedScriptSettingsStore.Capture(_configManager.ConfigPath, profiles) : null;
+
+    internal bool SaveManagedScriptSettings(byte[] expected, ManagedScriptProfile current, ManagedScriptProfile next)
+    {
+        if (!CanEditMcpConfiguration || Config.ManagedScriptProfiles is not { } profiles) return false;
+        var at = profiles.IndexOf(current);
+        if (at < 0) return false;
+        List<ManagedScriptProfile> updated = new(profiles);
+        updated[at] = next;
+        if (!ManagedScriptSettingsStore.Commit(_configManager.ConfigPath, expected, updated)) return false;
+        Config.ManagedScriptProfiles = updated;
+        return true;
+    }
+
     internal event Action? McpDisplayPreferencesChanged;
 
     internal void RefreshMcpDisplayPreferences(bool clientModeChanged)

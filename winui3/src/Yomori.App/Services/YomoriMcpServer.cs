@@ -89,17 +89,17 @@ public sealed partial class YomoriMcpServer : IDisposable
             readOnly: false, destructive: false, idempotent: false),
         Tool("yomori_config", "按范围读取公开配置",
             "settings/layout/appearance/notifications 查普通设置；materials 查已存在的本地标注素材 ID；channels 分页或读指定通道；tasks 需 channel_id，另传 task_id 查详情；subtasks 查指定任务的子任务页。不返路径、密码或参数。",
-            """{"type":"object","properties":{"section":{"enum":["settings","layout","appearance","notifications","materials","channels","tasks","subtasks"]},"channel_id":{"type":"string","maxLength":128},"task_id":{"type":"string","maxLength":128},"limit":{"type":"integer","minimum":1,"maximum":50},"cursor":{"type":"string","maxLength":96}},"required":["section"],"additionalProperties":false}""",
+            """{"type":"object","properties":{"section":{"enum":["settings","layout","appearance","notifications","materials","channels","tasks","subtasks","script_settings"]},"channel_id":{"type":"string","maxLength":128},"task_id":{"type":"string","maxLength":128},"script_id":{"type":"string","maxLength":128},"preset_id":{"type":"string","maxLength":128},"limit":{"type":"integer","minimum":1,"maximum":50},"cursor":{"type":"string","maxLength":96}},"required":["section"],"additionalProperties":false}""",
             readOnly: true, destructive: false, idempotent: true),
         Tool("yomori_config_edit", "按版本修改公开配置",
             "按查询 revision 修改普通设置/布局、通道占位、受管任务或子任务。移动、删除、素材绑定、重新启用先预览确认。移动另需目标 revision。不会启动、连接或调高权限。",
             """
-            {"type":"object","properties":{"action":{"enum":["settings_update","layout_update","appearance_update","notifications_update","channel_create","channel_update","channel_remove","task_update","task_reorder","task_remove","task_move","subtask_create","subtask_update","subtask_reorder","subtask_remove","subtask_bind","subtask_enable"]},
-              "expected_revision":{"$ref":"#/$defs/revision"},"target_revision":{"$ref":"#/$defs/revision"},"channel_id":{"$ref":"#/$defs/id"},"target_channel_id":{"$ref":"#/$defs/id"},"task_id":{"$ref":"#/$defs/id"},"subtask_id":{"$ref":"#/$defs/id"},"material_id":{"type":"string","minLength":32,"maxLength":32},
+            {"type":"object","properties":{"action":{"enum":["settings_update","layout_update","appearance_update","notifications_update","channel_create","channel_update","channel_remove","task_update","task_reorder","task_remove","task_move","subtask_create","subtask_update","subtask_reorder","subtask_remove","subtask_bind","subtask_enable","script_settings_update","script_settings_rollback"]},
+              "expected_revision":{"$ref":"#/$defs/revision"},"target_revision":{"$ref":"#/$defs/revision"},"channel_id":{"$ref":"#/$defs/id"},"target_channel_id":{"$ref":"#/$defs/id"},"task_id":{"$ref":"#/$defs/id"},"subtask_id":{"$ref":"#/$defs/id"},"script_id":{"$ref":"#/$defs/id"},"preset_id":{"$ref":"#/$defs/id"},"material_id":{"type":"string","minLength":32,"maxLength":32},
               "patch":{"type":"object","maxProperties":10,"properties":{"show_embedded_rdp_fps":{"type":"boolean"},"event_line_limit":{"type":"integer","minimum":20,"maximum":5000},"trim_working_set_on_idle":{"type":"boolean"},"client_mode":{"enum":["mstsc","embedded","mstscax","mstscax_capture","direct_gpu"]},"decode_backend":{"enum":["auto","software"]},"render_backend":{"enum":["auto","software"]},"audio_enabled":{"type":"boolean"},"connect_timeout_seconds":{"type":"integer","minimum":15,"maximum":600},"gfx_enabled":{"type":"boolean"},"low_chroma_avc444":{"type":"boolean"},"name":{"type":"string","maxLength":64},"enabled":{"type":"boolean"},"desktop_width":{"type":"integer","minimum":640,"maximum":4096},"desktop_height":{"type":"integer","minimum":480,"maximum":4096},
               "mode":{"enum":["auto","grid","main","leftright","topbottom","free"]},"main_channel_id":{"$ref":"#/$defs/id"},"slot_order":{"type":"array","maxItems":128,"uniqueItems":true,"items":{"$ref":"#/$defs/id"}},"ratios":{"type":"object","propertyNames":{"pattern":"^(auto|grid|main|leftright|topbottom|free):(vertical|horizontal)$"},"additionalProperties":{"type":"number","minimum":0.05,"maximum":0.95}},
               "theme":{"enum":["system","light","dark"]},"backdrop":{"enum":["solid","acrylic","mica","mica_alt"]},"backdrop_opacity":{"type":"integer","minimum":0,"maximum":100},
-              "notify_on_task_done":{"type":"boolean"},"notify_on_channel_done":{"type":"boolean"},"notify_on_all_done":{"type":"boolean"},"delay_seconds":{"type":"integer","minimum":0,"maximum":3600}},"additionalProperties":false},
+              "notify_on_task_done":{"type":"boolean"},"notify_on_channel_done":{"type":"boolean"},"notify_on_all_done":{"type":"boolean"},"delay_seconds":{"type":"integer","minimum":0,"maximum":3600},"tacet_domain":{"enum":["chenxin","fangqing-xifeng"]}},"additionalProperties":false},
               "task_ids":{"$ref":"#/$defs/order"},"subtask_ids":{"$ref":"#/$defs/order"},"confirmation":{"type":"string","maxLength":256}},"required":["action","expected_revision"],"additionalProperties":false,
               "$defs":{"id":{"type":"string","maxLength":128},"revision":{"type":"string","minLength":64,"maxLength":64},"order":{"type":"array","minItems":2,"maxItems":128,"uniqueItems":true,"items":{"$ref":"#/$defs/id"}}}}
             """,
@@ -421,9 +421,9 @@ public sealed partial class YomoriMcpServer : IDisposable
         }
         if (tool is "yomori_config" or "yomori_config_edit")
         {
-            if (!hasArgs) return Err("MCP_CONFIG_INVALID_ARGUMENTS");
+            if (!hasArgs || a.ValueKind != JsonValueKind.Object) return Err("MCP_CONFIG_INVALID_ARGUMENTS");
             if (tool == "yomori_config") return await ConfigReadAsync(a).ConfigureAwait(false);
-            if ((_access.TokenRequired || McpConfiguration.Text(a, "action") is "subtask_bind" or "subtask_enable")
+            if ((_access.TokenRequired || McpConfiguration.Text(a, "action") is "subtask_bind" or "subtask_enable" or "script_settings_update" or "script_settings_rollback")
                 && (!_access.TokenRequired || !_access.Authorized(http.Headers["Authorization"])))
                 return Err("MCP_CONFIG_BEARER_REQUIRED");
             return await ConfigEditAsync(a).ConfigureAwait(false);

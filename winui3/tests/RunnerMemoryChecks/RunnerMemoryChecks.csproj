@@ -21,6 +21,10 @@
     <Compile Include="McpBrowseChecks.cs" />
     <Compile Include="McpConfigurationChecks.cs" />
     <Compile Include="McpConfigurationRpcChecks.cs" />
+    <Compile Include="ManagedScriptSettingsRpcChecks.cs" />
+    <Compile Include="../../src/Yomori.App/Services/ManagedScriptSettings.cs" />
+    <Compile Include="../../src/Yomori.App/Services/ManagedScriptSettingsStore.cs" />
+    <Compile Include="../../src/Yomori.App/Services/YomoriMcpServer.ManagedScriptSettings.cs" />
     <Compile Include="McpChannelAgentRpcChecks.cs" />
     <Compile Include="..\\..\\src\\Yomori.App\\Services\\YomoriMcpServer.ChannelAgent.cs" />
     <Compile Include="..\..\src\Yomori.App\Services\McpBrowse.cs" />

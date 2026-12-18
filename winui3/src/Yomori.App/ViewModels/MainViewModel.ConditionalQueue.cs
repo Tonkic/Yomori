@@ -12,9 +12,12 @@ public sealed partial class MainViewModel
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         string? scope_channel = null);
     private sealed record QueueRow(string task_id, string channel_id, string task_ref, string binding_digest);
+    private sealed record ManagedQueuePin(string Revision, string Arguments, string EntryPath);
     private sealed record QueuePlan(string Revision, string Finish, QueueRow[] Rows, ExecutionPlan? Frozen,
-        AgentSessionGateway? Gateway, string? Generation, string? Blocker);
-    private sealed record BoundQueue(QueueOperation Operation, AgentSessionGateway Gateway, string ChannelId, string Generation)
+        AgentSessionGateway? Gateway, string? Generation, string? Blocker,
+        IReadOnlyDictionary<string, ManagedQueuePin> ManagedPins);
+    private sealed record BoundQueue(QueueOperation Operation, AgentSessionGateway Gateway, string ChannelId, string Generation,
+        IReadOnlyDictionary<string, ManagedQueuePin> ManagedPins)
     {
         internal string? CommandId { get; set; }
     }
@@ -50,6 +53,8 @@ public sealed partial class MainViewModel
             channels = channels.Where(c => validScope && ConditionalQueueScope.Includes(scopeChannel, c.Id)).ToArray();
         var scopedRows = positions.Where(x => x.t.Enabled && x.t.IsScriptTask);
         if (scopeChannel is not null) scopedRows = scopedRows.OrderBy(x => x.t.Order).ThenBy(x => x.index);
+        var managedPins = new Dictionary<string, ManagedQueuePin>(StringComparer.Ordinal);
+        var invalidManagedBinding = false;
         var rows = scopedRows
             .Select(x =>
             {
@@ -57,8 +62,16 @@ public sealed partial class MainViewModel
                 binding.Enabled = true;
                 binding.Order = 1;
                 binding.Name = "";
-                return new QueueRow(x.t.McpTaskId ?? "", x.t.ChannelId, ScriptSetup.LegacyTaskRef(x.index, x.t),
-                    ConditionalQueueJournal.Digest(binding));
+                var digest = ConditionalQueueJournal.Digest(binding);
+                if (!TryPinManagedQueueTask(x.t, out var pin)) invalidManagedBinding = true;
+                else if (pin is not null)
+                {
+                    if (!managedPins.TryAdd(x.t.McpTaskId!, pin) || all.Count(task =>
+                        string.Equals(task.McpTaskId, x.t.McpTaskId, StringComparison.OrdinalIgnoreCase)) != 1)
+                        invalidManagedBinding = true;
+                    digest = ConditionalQueueJournal.Digest(new { binding = digest, managed_settings = pin.Revision });
+                }
+                return new QueueRow(x.t.McpTaskId ?? "", x.t.ChannelId, ScriptSetup.LegacyTaskRef(x.index, x.t), digest);
             }).ToArray();
         var finish = scopedTasks.Where(t => t.IsFinishTask && t.Enabled)
             .Select(t => new { channel_id = t.ChannelId, action = t.PostTaskAction, t.Order }).ToArray();
@@ -81,8 +94,18 @@ public sealed partial class MainViewModel
             || finish.Any(t => t.action != SessionFinishModes.Keep)
             || scopedTasks.Any(t => t.Enabled && !t.IsScriptTask && !t.IsFinishTask))
             blocker = "unsupported_side_effect";
-        var plan = RdpChannelPlanner.Plan(scopedTasks.Select(t => t.Clone()), channels.Select(c => c.Clone()).ToArray(),
-            RdpSettings.Enabled, localEnabled: Config.LocalExecutionEnabled);
+        else if (invalidManagedBinding || (managedPins.Count > 0 && ReadManagedScriptSettingsBaseline() is null))
+            blocker = "managed_script_binding_invalid";
+        var plan = RdpChannelPlanner.Plan(scopedTasks.Select(t =>
+        {
+            var frozen = t.Clone();
+            if (frozen.Enabled && frozen.IsScriptTask && frozen.McpTaskId is { } id && managedPins.TryGetValue(id, out var pin))
+            {
+                frozen.UseArgs = true;
+                frozen.Args = pin.Arguments;
+            }
+            return frozen;
+        }), channels.Select(c => c.Clone()).ToArray(), RdpSettings.Enabled, localEnabled: Config.LocalExecutionEnabled);
         // First integration deliberately proves one already-online local channel before multi-channel rollout.
         if (blocker is null && (rows.Select(x => x.channel_id).Distinct(StringComparer.Ordinal).Count() != 1
             || plan.LocalTasks.Count != 0 || plan.Skipped.Count != 0 || plan.ToLaunch.Count != 1
@@ -105,7 +128,69 @@ public sealed partial class MainViewModel
         var revision = scopeChannel is null
             ? ConditionalQueueJournal.Digest(new { configDigest, generation })
             : ConditionalQueueJournal.Digest(new { configDigest, generation, scope_channel = scopeChannel });
-        return new(revision, finishDigest, rows, blocker is null ? plan : null, gateway, generation, blocker);
+        return new(revision, finishDigest, rows, blocker is null ? plan : null, gateway, generation, blocker, managedPins);
+    }
+
+    private bool TryPinManagedQueueTask(TaskConfig task, out ManagedQueuePin? pin)
+    {
+        pin = null;
+        if (string.IsNullOrEmpty(task.McpTaskId)) return true;
+        var enrolled = Config.ManagedScriptProfiles?.Where(profile => profile is not null
+            && string.Equals(profile.TaskId, task.McpTaskId, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+        if (enrolled is null || enrolled.Length == 0) return true;
+        if (enrolled.Length != 1 || Config.ManagedScriptProfiles is { Count: > 32 }) return false;
+        var profile = enrolled[0];
+        if (!string.Equals(profile.TaskId, task.McpTaskId, StringComparison.Ordinal)
+            || !string.Equals(profile.ChannelId, task.ChannelId, StringComparison.Ordinal)
+            || (!string.IsNullOrEmpty(task.ScriptProjectId) && task.ScriptProjectId != profile.ScriptId)
+            || (!string.IsNullOrEmpty(task.LaunchPresetId) && task.LaunchPresetId != profile.PresetId)
+            || !task.IsScriptTask || task.UseArgs || !string.IsNullOrEmpty(task.Args)
+            || task.WaitMode != WaitModes.DirectProcess || task.TimeoutAction != TimeoutActions.KillAndContinue
+            || task.CloseGameOnScriptExit || task.ExternalLogActive || task.HasSubtasks || !ManagedScriptSettings.Valid(profile))
+            return false;
+
+        try
+        {
+            if (!Path.IsPathFullyQualified(task.ScriptPath) || task.ScriptPath.Contains('%')
+                || !string.Equals(Path.GetExtension(task.ScriptPath), ".exe", StringComparison.OrdinalIgnoreCase)
+                || !ManagedScriptSettings.CheckEntry(profile, task.ScriptPath)) return false;
+            var revision = ManagedScriptSettings.Revision(profile);
+            var args = ManagedScriptSettings.Arguments(profile);
+            if (!System.Text.RegularExpressions.Regex.IsMatch(revision, @"\A[0-9a-f]{64}\z")
+                || !System.Text.RegularExpressions.Regex.IsMatch(args, @"\A--yomori-managed-settings-v1 [A-Za-z0-9_-]{1,48} [0-9a-f]{64}\z")
+                || !args.EndsWith(" " + revision, StringComparison.Ordinal)) return false;
+            pin = new(revision, args, task.ScriptPath);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            FailureLog.Write("mcp.conditional-queue.managed-entry", code: ex.HResult,
+                level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
+            return false;
+        }
+    }
+
+    private bool RecheckManagedQueuePins(BoundQueue run, RdpCommand command)
+    {
+        if (run.ManagedPins.Count > 0 && ReadManagedScriptSettingsBaseline() is null) return false;
+        var found = 0;
+        foreach (var task in command.Tasks.Where(t => t.Enabled && t.IsScriptTask))
+        {
+            var id = task.McpTaskId;
+            if (id is null) continue;
+            if (!run.ManagedPins.TryGetValue(id, out var pin))
+            {
+                if (Config.ManagedScriptProfiles?.Any(profile => profile is not null
+                    && string.Equals(profile.TaskId, id, StringComparison.OrdinalIgnoreCase)) is true) return false;
+                continue;
+            }
+            var live = Tasks.Where(t => string.Equals(t.McpTaskId, id, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+            if (live.Length != 1 || !live[0].Enabled || !TryPinManagedQueueTask(live[0], out var current)
+                || current != pin || task.ChannelId != run.ChannelId || task.ScriptPath != pin.EntryPath
+                || !task.UseArgs || task.Args != pin.Arguments) return false;
+            found++;
+        }
+        return found == run.ManagedPins.Count;
     }
 
     private bool SupportsApprovedTasks(AgentSessionGateway gateway, IEnumerable<TaskConfig> tasks)
@@ -162,7 +247,7 @@ public sealed partial class MainViewModel
         var plan = snap.Frozen!;
         var id = plan.ToLaunch[0].Channel.Id;
         _boundQueues = new Dictionary<string, BoundQueue>(StringComparer.Ordinal)
-            { [id] = new(op, snap.Gateway!, id, snap.Generation!) };
+            { [id] = new(op, snap.Gateway!, id, snap.Generation!, snap.ManagedPins) };
         // The same UI callback owns compare, durable reservation and frozen dispatch.
         // No interactive repair, reconnect, or preflight dialogs in this restricted entry point.
         StartCore(plan);
@@ -220,7 +305,7 @@ public sealed partial class MainViewModel
         {
             var launch = drafts.Select(d => d.Frozen!.ToLaunch[0]).ToArray();
             _boundQueues = drafts.Select((draft, i) => new BoundQueue(records[i], draft.Gateway!,
-                launch[i].Channel.Id, draft.Generation!)).ToDictionary(run => run.ChannelId, StringComparer.Ordinal);
+                launch[i].Channel.Id, draft.Generation!, draft.ManagedPins)).ToDictionary(run => run.ChannelId, StringComparer.Ordinal);
             StartCore(new ExecutionPlan([], launch, []));
         }
         return new { controller_id = controller, max_channels = ConditionalQueueJournal.GroupChannels,
@@ -268,6 +353,12 @@ public sealed partial class MainViewModel
         if (run.ChannelId != session.ChannelId || !ReferenceEquals(run.Gateway, session.Gateway)
             || !run.Gateway.Server.IsCurrentGeneration(run.Generation)
             || !SupportsApprovedTasks(run.Gateway, approvedTasks) || session.StopBeforeCommand) return false;
+        if (!RecheckManagedQueuePins(run, command))
+        {
+            FailureLog.Write("mcp.conditional-queue.managed-pin-stale", correlation: command.Id,
+                level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
+            return false;
+        }
         try
         {
             if (!QueueJournal.Set(run.Operation.Controller, run.Operation.OperationId, _conditionalOwner,

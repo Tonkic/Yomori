@@ -9,6 +9,7 @@ public sealed partial class YomoriMcpServer
 
     private Task<object> ConfigReadAsync(JsonElement args) => OnUiAsync<object>(() =>
     {
+        if (args.ValueKind == JsonValueKind.Object && McpConfiguration.Text(args, "section") == "script_settings") return ReadManagedScriptSettings(args);
         if (!McpConfiguration.Fields(args, "section", "channel_id", "task_id", "limit", "cursor") ||
             !McpConfiguration.OptionalPage(args, out var limit, out var cursor))
             return Err("MCP_CONFIG_INVALID_ARGUMENTS");
@@ -44,6 +45,8 @@ public sealed partial class YomoriMcpServer
     {
         if (!_vm.Config.McpAllowControl) return Err("MCP_CONFIG_CONTROL_DISABLED");
         var action = args.ValueKind == JsonValueKind.Object ? McpConfiguration.Text(args, "action") : null;
+        if (action is "script_settings_update" or "script_settings_rollback")
+            return EditManagedScriptSettings(action, args);
         var allowed = action switch
         {
             "settings_update" or "layout_update" or "appearance_update" or "notifications_update" or "channel_create"
@@ -395,9 +398,9 @@ public sealed partial class YomoriMcpServer
             ? SubtaskPage(channel, parent) : Err("MCP_CONFIG_SAVE_FAILED");
     }
 
-    private object? ConfirmConfigChange(object preview, JsonElement args)
+    private object? ConfirmConfigChange(object preview, JsonElement args, string? privateContext = null)
     {
-        var digest = ConditionalQueueJournal.Digest(preview);
+        var digest = privateContext is null ? ConditionalQueueJournal.Digest(preview) : ConditionalQueueJournal.Digest(new { preview, privateContext });
         if (!args.TryGetProperty("confirmation", out _))
             return Ok(new { status = "confirmation_required", preview, confirmation = _configConfirmations.Issue(digest), expiresIn = 120 });
         var token = McpConfiguration.Text(args, "confirmation");

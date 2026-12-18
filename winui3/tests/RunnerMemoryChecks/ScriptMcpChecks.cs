@@ -26,6 +26,19 @@ public sealed partial class YomoriMcpServer
         internal bool SaveOk = true;
         internal bool CanEditMcpConfiguration => CanEditScripts && !ScriptTransferGate.BlocksStart;
         internal ConfigManager? ConfigStore;
+        internal byte[]? ReadManagedScriptSettingsBaseline() => ConfigStore is { } store && Config.ManagedScriptProfiles is { } profiles
+            ? ManagedScriptSettingsStore.Capture(store.ConfigPath, profiles) : null;
+        internal bool SaveManagedScriptSettings(byte[] baseline, ManagedScriptProfile current, ManagedScriptProfile next)
+        {
+            if (!SaveOk || ConfigStore is not { } store || Config.ManagedScriptProfiles is not { } profiles) return false;
+            var index = profiles.IndexOf(current);
+            if (index < 0) return false;
+            var updated = profiles.ToList();
+            updated[index] = next;
+            if (!ManagedScriptSettingsStore.Commit(store.ConfigPath, baseline, updated)) return false;
+            Config.ManagedScriptProfiles = updated;
+            return true;
+        }
         internal int RefreshDisplayCalls;
         internal int RefreshAppearanceCalls;
         internal void RefreshMcpDisplayPreferences(bool clientModeChanged) => RefreshDisplayCalls++;
