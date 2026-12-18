@@ -135,12 +135,17 @@ public sealed partial class MainWindow : Window
                 AppWindow.SetIcon(iconPath);
             }
 
-            // 标题栏左侧徽标。用 png 而不是 icon.ico：22px 下多尺寸 ico 的选档由
+            // 标题栏左侧徽标。用 png 而不是 icon.ico：18 DIP 下多尺寸 ico 的选档由
             // Windows 自己决定，容易挑到细节糊掉的那一档；png 交给 XAML 缩放更可控。
             var logoPath = System.IO.Path.Combine(Services.AppPaths.AssetsDir, "logo.png");
             if (System.IO.File.Exists(logoPath))
             {
-                TitleBarLogo.Source = new BitmapImage(new Uri(logoPath, UriKind.Absolute));
+                TitleBarLogo.Source = new BitmapImage
+                {
+                    DecodePixelType = DecodePixelType.Physical,
+                    DecodePixelWidth = 90, // 18 DIP × 500%，缩放移屏不必重新取文件。
+                    UriSource = new Uri(logoPath, UriKind.Absolute),
+                };
             }
         }
         catch (Exception error)
@@ -203,6 +208,7 @@ public sealed partial class MainWindow : Window
             _bellAnimationFailures.End(recovered: false);
             RunWindowCleanup("window.dispose-mcp", () => App.McpServer?.Dispose(), correlation);
             RunWindowCleanup("window.close-mstscax-capture", MstscaxCaptureWindow.CloseAll, correlation);
+            RunWindowCleanup("window.dispose-working-set-trim", VM.DisposeWorkingSetTrim, correlation);
             RunWindowCleanup("window.dispose-embedded-client", VM.DisposeEmbedClient, correlation);
             RunWindowCleanup("window.dispose-mstscax-surfaces", VM.DisposeAllMstscaxSurfaces, correlation);
             RunWindowCleanup("window.dispose-agent-sessions", VM.DisposeAgentSessions, correlation);
@@ -422,7 +428,11 @@ public sealed partial class MainWindow : Window
         void Run()
         {
             try { completion.TrySetResult(action()); }
-            catch (Exception error) { completion.TrySetException(error); }
+            catch (Exception error) {
+                if (FailureLog.HandledRouteTraceEnabled)
+                    FailureLog.Write("catch-route.forwarded.main-window-xaml.run.fdc07809", handledRoute: true);
+                completion.TrySetException(error);
+            }
         }
     }
 
@@ -504,6 +514,8 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception error)
         {
+            if (FailureLog.HandledRouteTraceEnabled)
+                FailureLog.Write("catch-route.delegated.main-window-xaml.update-title-bar-ca.3268806a", handledRoute: true);
             _captionColorFailures.Report(error);
         }
     }
@@ -533,6 +545,8 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception error)
         {
+            if (FailureLog.HandledRouteTraceEnabled)
+                FailureLog.Write("catch-route.delegated.main-window-xaml.refresh-title-bar-p.bdc33a3f", handledRoute: true);
             _passthroughFailures.Report(error);
         }
     }
@@ -1397,6 +1411,7 @@ public sealed partial class MainWindow : Window
         // 退出流程一开始就掐掉「切回主控会话」的排队请求：再等窗口 Closed 才处理，
         // 切换命令可能已经和关闭时序抢在一起了。
         RunWindowCleanup("window.cancel-controller-return", () => App.ViewModel?.SuppressControllerSessionReturn(), correlation);
+        RunWindowCleanup("window.dispose-working-set-trim", VM.DisposeWorkingSetTrim, correlation);
 
         RunWindowCleanup("window.stop-auto-exit-timer", () => _autoExitTimer?.Stop(), correlation);
         _autoExitTimer = null;
@@ -1624,6 +1639,8 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception error)
         {
+            if (FailureLog.HandledRouteTraceEnabled)
+                FailureLog.Write("catch-route.delegated.main-window-xaml.play-bell-shake.c3794bdd", handledRoute: true);
             _bellAnimationFailures.Report(error);
         }
     }
@@ -3321,6 +3338,7 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            FailureLog.Write("main-window.stop-tasks", ex, level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
             var reason = ex.GetType().Name
                          + (string.IsNullOrWhiteSpace(ex.Message) ? "（无错误消息，详见运行日志）" : ex.Message);
             EndStop($"停止失败：{reason}");

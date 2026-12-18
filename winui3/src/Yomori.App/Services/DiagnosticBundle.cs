@@ -505,6 +505,7 @@ internal static class DiagnosticBundle
         string markerStatus, DateTimeOffset now, SystemEvidence system, string? markerDir = null, string? dumpDir = null,
         string? emergencyDir = null, string? correlation = null)
     {
+        FailureLog.FlushHandledRoutes();
         correlation ??= Guid.NewGuid().ToString("N");
         var fullPath = Path.GetFullPath(destination);
         if (!string.Equals(Path.GetExtension(fullPath), ".zip", StringComparison.OrdinalIgnoreCase))
@@ -561,7 +562,11 @@ internal static class DiagnosticBundle
                 sources.Add(label + "：目录不存在");
                 if (boundToRun) FailureLog.Write("diagnostic-bundle.bound-log-directory-missing", error, correlation, level: FailureLog.Level.Warning);
             }
-            catch (Exception error) { RecordSourceFailure(label, "diagnostic-bundle.read-source", error); }
+            catch (Exception error) {
+                if (FailureLog.HandledRouteTraceEnabled)
+                    FailureLog.Write("catch-route.delegated.diagnostic-bundle.capture.c9fd58ba", handledRoute: true);
+                RecordSourceFailure(label, "diagnostic-bundle.read-source", error);
+            }
             return false;
         }
 
@@ -592,9 +597,21 @@ internal static class DiagnosticBundle
                 if (checkedCount < files.Length)
                     sources.Add($"{label}：采集 {captured} 个文件，尝试读取 {checkedCount} 个，已达本次采集上限");
             }
-            catch (DirectoryNotFoundException) { sources.Add(label + "：目录不存在"); }
-            catch (FileNotFoundException) { sources.Add(label + "：目录不存在"); }
-            catch (Exception error) { RecordSourceFailure(label, "diagnostic-bundle.list-failure-logs", error); }
+            catch (DirectoryNotFoundException) {
+                if (FailureLog.HandledRouteTraceEnabled)
+                    FailureLog.Write("catch-route.normal.diagnostic-bundle.capture-failure-fil.73cef277", handledRoute: true);
+                sources.Add(label + "：目录不存在");
+            }
+            catch (FileNotFoundException) {
+                if (FailureLog.HandledRouteTraceEnabled)
+                    FailureLog.Write("catch-route.normal.diagnostic-bundle.capture-failure-fil.1453ba64", handledRoute: true);
+                sources.Add(label + "：目录不存在");
+            }
+            catch (Exception error) {
+                if (FailureLog.HandledRouteTraceEnabled)
+                    FailureLog.Write("catch-route.delegated.diagnostic-bundle.capture-failure-fil.7caf7698", handledRoute: true);
+                RecordSourceFailure(label, "diagnostic-bundle.list-failure-logs", error);
+            }
         }
 
         void CaptureHandledFailures(string[] lines, Match name, string label)
@@ -705,9 +722,21 @@ internal static class DiagnosticBundle
             if (checkedCount < files.Length)
                 sources.Add($"本机 Rust 代理：采集 {captured} 个文件，尝试读取 {checkedCount} 个，已达本次采集上限");
         }
-        catch (DirectoryNotFoundException) { sources.Add("本机 Rust 代理：日志目录不存在"); }
-        catch (FileNotFoundException) { sources.Add("本机 Rust 代理：日志目录不存在"); }
-        catch (Exception error) { RecordSourceFailure("本机 Rust 代理日志", "diagnostic-bundle.list-agent-logs", error); }
+        catch (DirectoryNotFoundException) {
+            if (FailureLog.HandledRouteTraceEnabled)
+                FailureLog.Write("catch-route.normal.diagnostic-bundle.export.fa7cedd7", handledRoute: true);
+            sources.Add("本机 Rust 代理：日志目录不存在");
+        }
+        catch (FileNotFoundException) {
+            if (FailureLog.HandledRouteTraceEnabled)
+                FailureLog.Write("catch-route.normal.diagnostic-bundle.export.46963f4b", handledRoute: true);
+            sources.Add("本机 Rust 代理：日志目录不存在");
+        }
+        catch (Exception error) {
+            if (FailureLog.HandledRouteTraceEnabled)
+                FailureLog.Write("catch-route.delegated.diagnostic-bundle.export.558aac8d", handledRoute: true);
+            RecordSourceFailure("本机 Rust 代理日志", "diagnostic-bundle.list-agent-logs", error);
+        }
 
         foreach (var (slot, label) in new[] { ("agent", "主槽"), ("agent_b", "备用槽") })
         foreach (var name in new[] { "startup_error.log", "crash.log" })
@@ -771,9 +800,19 @@ internal static class DiagnosticBundle
                 dumps.Add((file.FullName, written));
             }
         }
-        catch (DirectoryNotFoundException) { }
-        catch (FileNotFoundException) { }
-        catch (Exception error) { RecordSourceFailure("小型转储目录", "diagnostic-bundle.list-dumps", error); }
+        catch (DirectoryNotFoundException) {
+            if (FailureLog.HandledRouteTraceEnabled)
+                FailureLog.Write("catch-route.normal.diagnostic-bundle.export.a95db2c5", handledRoute: true);
+        }
+        catch (FileNotFoundException) {
+            if (FailureLog.HandledRouteTraceEnabled)
+                FailureLog.Write("catch-route.normal.diagnostic-bundle.export.c54a12fa", handledRoute: true);
+        }
+        catch (Exception error) {
+            if (FailureLog.HandledRouteTraceEnabled)
+                FailureLog.Write("catch-route.delegated.diagnostic-bundle.export.02c96dfd", handledRoute: true);
+            RecordSourceFailure("小型转储目录", "diagnostic-bundle.list-dumps", error);
+        }
         var selectedDumps = dumps.OrderByDescending(dump => dump.Written).ThenBy(dump => dump.Path, StringComparer.OrdinalIgnoreCase)
             .Take(MaxDumpCandidates).ToArray();
         if (dumps.Count > MaxDumpCandidates) sources.Add($"小型转储：最多检查最近 {MaxDumpCandidates} 份。");
@@ -1255,6 +1294,19 @@ internal static class DiagnosticBundle
             var detail = new StringBuilder($"线程={row.Groups["thread"].Value}");
             var (valueTitle, countTitle) = stage switch
             {
+                "telemetry.profile.os-status" => ("NTSTATUS", "次数"),
+                "telemetry.profile.memory-status" => ("Win32 错误码", "次数"),
+                "telemetry.daily.events-http" or "telemetry.daily.attachment-http" or
+                    "telemetry.daily.attachment-refused" => ("HTTP 状态码", "次数"),
+                "telemetry.daily.events-mismatch" => ("回执总数", "发送条数"),
+                "telemetry.daily.events-rejected" => ("值", "拒绝条数"),
+                "telemetry.queue.evicted" => ("值", "淘汰条数"),
+                "telemetry.queue.invalid-json" or "telemetry.queue.invalid-row" or
+                    "telemetry.queue.oversized" => ("HRESULT", "记录条数"),
+                "telemetry.sources.enumerate" => ("HRESULT", "来源数"),
+                "telemetry.sources.snapshot" or "telemetry.sources.oversized" or "telemetry.sources.archive-oversized" or
+                    "telemetry.daily.attachment-size" or "telemetry.daily.attachment-missing" or
+                    "telemetry.daily.attachment-delete" => ("HRESULT", "文件数"),
                 "log-model.worker-unexpected-exit" or "log-model.worker-stopped" => ("退出码", "工作进程 PID"),
                 "log-model.worker-ready-marker" => ("实际就绪标记", "工作进程 PID"),
                 "log-model.worker-ready-after-cancel" or "log-model.worker-stop-timeout" => ("工作进程 PID", "次数"),
@@ -1563,7 +1615,11 @@ internal static class DiagnosticBundle
                 count += read;
             }
         }
-        catch (IOException error) { readError = error; }
+        catch (IOException error) {
+            if (FailureLog.HandledRouteTraceEnabled)
+                FailureLog.Write("catch-route.forwarded.diagnostic-bundle.read-log-tail.63259894", handledRoute: true);
+            readError = error;
+        }
         var shortRead = count < buffer.Length;
         var incompleteLastLine = count > 0 && buffer[count - 1] != '\n';
         var end = incompleteLastLine ? Array.LastIndexOf(buffer, (byte)'\n', count - 1, count) + 1 : count;
@@ -1677,6 +1733,8 @@ internal static class DiagnosticBundle
         }
         catch (XmlException error)
         {
+            if (FailureLog.HandledRouteTraceEnabled)
+                FailureLog.Write("catch-route.forwarded.diagnostic-bundle.read-windows-event.275ff706", handledRoute: true);
             return new(result, candidates, error);
         }
     }
@@ -1854,7 +1912,10 @@ internal static class DiagnosticBundle
             }
             complete = true;
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) {
+            if (FailureLog.HandledRouteTraceEnabled)
+                FailureLog.Write("catch-route.normal.diagnostic-bundle.count-event-query-e.f0ca85e5", handledRoute: true);
+        }
         catch (Exception error) { FailureLog.Write("diagnostic-bundle.read-event-query-stderr", error, correlation); }
         if (length != 0)
             FailureLog.Write("diagnostic-bundle.event-query-stderr", correlation: correlation, observations: length, level: FailureLog.Level.Warning);

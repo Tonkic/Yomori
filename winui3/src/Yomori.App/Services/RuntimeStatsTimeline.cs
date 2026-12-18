@@ -57,6 +57,11 @@ internal static class RuntimeStatsTimeline
         }
     }
 
+    // null = 没有订阅者，不是“统计页已加载，但记录数为 0”。
+    internal static IReadOnlyList<RuntimeStatsRun>? LoadIfObserved(bool observed, string localDirectory,
+        IReadOnlyList<StatsSource> sources, DateTime today, string? correlation = null) =>
+        observed ? Load(localDirectory, sources, today, correlation) : null;
+
     public static IReadOnlyList<RuntimeStatsRun> Load(string localDirectory, IReadOnlyList<StatsSource> sources, DateTime today,
         string? correlation = null)
     {
@@ -90,7 +95,11 @@ internal static class RuntimeStatsTimeline
         {
             files = Directory.GetFiles(directory, pattern);
         }
-        catch (DirectoryNotFoundException) { files = Array.Empty<string>(); }
+        catch (DirectoryNotFoundException) {
+            if (FailureLog.HandledRouteTraceEnabled)
+                FailureLog.Write("catch-route.normal.runtime-stats-timeline.read-directory.38573c4f", handledRoute: true);
+            files = Array.Empty<string>();
+        }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             FailureLog.Write("runtime-stats.enumerate-directory", error, correlation, bridge ? 1 : 0);
@@ -134,6 +143,8 @@ internal static class RuntimeStatsTimeline
             }
             catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
             {
+                if (FailureLog.HandledRouteTraceEnabled)
+                    FailureLog.Write("catch-route.delegated.runtime-stats-timeline.read-directory.02abae57", handledRoute: true);
                 firstRemovedFile ??= error;
                 removedFiles++;
             }

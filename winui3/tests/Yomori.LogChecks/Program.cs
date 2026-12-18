@@ -44,6 +44,10 @@ var tests = new (string Name, Action Run)[]
     ("Mstscax readiness and following events share a bounded pipe reader",
         () => TestMstscaxHostPipe(failureLogs.Path).GetAwaiter().GetResult()),
     ("Frame timing reports isolate and journal a failed callback", () => TestFrameTimingReportFailure(failureLogs.Path)),
+    ("Working-set trim waits 18 seconds and coalesces successful connections", WorkingSetTrimChecks.CheckConnectionTiming),
+    ("Working-set trim ignores stale connection events and uses their original time", WorkingSetTrimChecks.CheckQueuedConnections),
+    ("Working-set trim cancels on disable or exit without reviving queued work", WorkingSetTrimChecks.CheckCancellationAndDisposal),
+    ("Working-set trim preserves the legacy setting and default", WorkingSetTrimChecks.CheckConfigCompatibility),
     ("RdpBridge normalized For cache and bounded BOM status", TestRdpBridgeCacheAndStatus),
     ("RDP local address lookup retains DNS failures, repeated count and recovery", () => TestLocalAddressFailureLogs(failureLogs.Path)),
     ("RdpBridge live-log NDJSON protocol", TestRdpBridgeLiveLogs),
@@ -57,8 +61,14 @@ var tests = new (string Name, Action Run)[]
     ("ExternalLogTail multi-pattern, recursion and carriage-return progress",
         TestExternalLogTailPatternsRecursionAndCarriageReturn),
     ("ExternalLogTail keeps other matches when a pattern fails", TestExternalLogTailInvalidPattern),
+    ("ExternalLogTail reports a locked final probe once and records recovery", TestExternalLogUnreadProbe),
     ("ExternalLogProjector panel projection and label map", TestExternalLogProjector),
     ("ExternalLogTail projects real lines end to end", TestExternalLogTailProjectsRealLines),
+    ("Log projection filters and restores the full bounded queue", PerformanceRegressionChecks.CheckLogWindow),
+    ("History run matching preserves identity, ambiguity and time tolerances", PerformanceRegressionChecks.CheckRunMatching),
+    ("History snapshots load only on demand and preserve trend counts", () => PerformanceRegressionChecks.CheckLazyTimeline(failureLogs.Path)),
+    ("Archive framing preserves byte offsets and partial records", PerformanceRegressionChecks.CheckArchiveReader),
+    ("Log format probe honors block and prefix boundaries", PerformanceRegressionChecks.CheckProbe),
 };
 
 var failures = new List<string>();
@@ -361,6 +371,29 @@ void TestRdpBridgeFailureLogs()
     Assert(!journal.Contains(privatePayload, StringComparison.Ordinal) && !journal.Contains(wrongCommandId, StringComparison.Ordinal) &&
         !journal.Contains(temp.Path, StringComparison.OrdinalIgnoreCase),
         "fault journal excludes payload and bridge path");
+}
+
+void TestExternalLogUnreadProbe()
+{
+    using var temp = new TempDirectory();
+    var file = Path.Combine(temp.Path, "private-probe-name.log");
+    File.WriteAllText(file, "private-probe-payload\n");
+    using var tail = new ExternalLogTail(file, null, ExternalLogEncodings.Utf8,
+        followTail: false, view: ExternalLogViews.Raw);
+    Equal(1, tail.Poll(null).Count, "consume the complete line");
+    Assert(!tail.HasUnreadData, "initial probe is at end of file");
+    using (File.Open(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+    {
+        Assert(tail.HasUnreadData && tail.HasUnreadData, "locked probes conservatively request another bounded drain");
+    }
+    Assert(!tail.HasUnreadData, "the probe recovers when the lock goes away");
+    var journal = Directory.EnumerateFiles(Path.Combine(failureLogs.Path, "failures"), "*.log")
+        .SelectMany(File.ReadLines).ToArray();
+    Equal(1, journal.Count(line => line.Contains("[failure-v1] external-log-tail.probe-unread ")), "first probe failure only");
+    var recovered = journal.Single(line => line.Contains("[failure-v1] external-log-tail.probe-unread-recovered "));
+    Assert(recovered.Contains(" count=2 "), "recovery summarizes both attempts");
+    Assert(!journal.Any(line => line.Contains("private-probe-") || line.Contains(temp.Path, StringComparison.OrdinalIgnoreCase)),
+        "diagnostics exclude file name, directory and original text");
 }
 
 void TestExternalLogTailInvalidPattern()

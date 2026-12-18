@@ -58,7 +58,7 @@ namespace Yomori.Services
     /// <summary>
     /// 内嵌 RDP 客户端。一次实例对应一条会话；Disconnected/Failed 后可重用实例再次 Connect。
     /// </summary>
-    public sealed class RdpEmbeddedClient : IDisposable
+    public sealed partial class RdpEmbeddedClient : IDisposable
     {
         // ---- P/Invoke 回调必须保活，否则 GC 回收后原生回调野指针 ----
         private YcnRdpCallbacks? _nativeCallbacks;
@@ -630,6 +630,34 @@ namespace Yomori.Services
         internal int PresentAvc444(ref IntPtr presenter, out IntPtr chain, out uint width, out uint height) =>
             RdpNativeInterop.ycn_rdp_avc444_present_v1(_session, ref presenter, out chain, out width, out height);
 
+        private bool _avc444SampleApiUnavailable;
+
+        internal unsafe int PresentAvc444WithSample(ref IntPtr presenter, out IntPtr chain,
+            out uint width, out uint height, long ticket, long after, byte[] buffer, out long sampleTick)
+        {
+            sampleTick = 0;
+            if (!_avc444SampleApiUnavailable)
+            {
+                try
+                {
+                    fixed (byte* p = buffer)
+                    {
+                        var result = RdpNativeInterop.ycn_rdp_avc444_present_sample_v1(_session, ref presenter, out chain,
+                            out width, out height, (ulong)ticket, (ulong)after, p, (uint)buffer.Length, out var raw);
+                        sampleTick = (long)raw;
+                        return result;
+                    }
+                }
+                catch (EntryPointNotFoundException error)
+                {
+                    _avc444SampleApiUnavailable = true;
+                    FailureLog.Write("preview-stall.avc444-sample-export-missing", error, DiagnosticChannelId,
+                        level: FailureLog.Level.Info, localOnly: true);
+                }
+            }
+            return PresentAvc444(ref presenter, out chain, out width, out height);
+        }
+
         internal void DisableAvc444Direct() => RdpNativeInterop.ycn_rdp_avc444_disable_v1(_session);
 
         internal bool SupportsDirtyFrameCopy => RdpNativeInterop.SupportsDirtyApi(DiagnosticChannelId);
@@ -641,6 +669,8 @@ namespace Yomori.Services
             try { code = token == 0 ? -1 : RdpNativeInterop.ycn_rdp_dirty_attach(_session, token); }
             catch (Exception error) when (RdpNativeInterop.IsNativeAvailabilityFailure(error))
             {
+                if (FailureLog.HandledRouteTraceEnabled)
+                    FailureLog.Write("catch-route.delegated.rdp-embedded-client.attach-dirty-render.05890b87", handledRoute: true);
                 RdpNativeInterop.DisableDirtyApi("rdp-native.dirty-attach-abi-rejected", error, DiagnosticChannelId);
                 _dirtyStats.RecordUnsupported();
                 return false;
@@ -693,6 +723,8 @@ namespace Yomori.Services
             }
             catch (Exception error) when (RdpNativeInterop.IsNativeAvailabilityFailure(error))
             {
+                if (FailureLog.HandledRouteTraceEnabled)
+                    FailureLog.Write("catch-route.delegated.rdp-embedded-client.copy-pending-dirty.9b286e2d", handledRoute: true);
                 RdpNativeInterop.DisableDirtyApi("rdp-native.dirty-copy-abi-rejected", error, DiagnosticChannelId);
                 _dirtyStats.RecordUnsupported();
                 return -1;
@@ -746,6 +778,8 @@ namespace Yomori.Services
             try { rc = RdpNativeInterop.ycn_rdp_dirty_ack(_session, token, sequence); }
             catch (Exception error) when (RdpNativeInterop.IsNativeAvailabilityFailure(error))
             {
+                if (FailureLog.HandledRouteTraceEnabled)
+                    FailureLog.Write("catch-route.delegated.rdp-embedded-client.ack-dirty-frame.2565876b", handledRoute: true);
                 RdpNativeInterop.DisableDirtyApi("rdp-native.dirty-ack-abi-rejected", error, DiagnosticChannelId);
                 _dirtyStats.RecordUnsupported();
                 return -1;
@@ -803,6 +837,8 @@ namespace Yomori.Services
             }
             catch (Exception error) when (RdpNativeInterop.IsNativeAvailabilityFailure(error))
             {
+                if (FailureLog.HandledRouteTraceEnabled)
+                    FailureLog.Write("catch-route.delegated.rdp-embedded-client.try-copy-frame-to-m.496ff760", handledRoute: true);
                 RdpNativeInterop.MarkMappedFrameCopyUnsupported(error, DiagnosticChannelId);
                 return RdpMappedFrameCopyResult.Unsupported;
             }

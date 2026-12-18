@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -23,6 +24,8 @@ public sealed class ExternalLogTail : IDisposable
         public long Creation;
         public long ErrorBaseline;
         public long PendingStart;
+        // Pending 前缀里已经排除换行的字节数；未完整的码元及末尾 CR 不能跨过。
+        public int ScanStart;
         public long ProgressStart;
         public long DiscardedBytes;
         public byte[] Anchor = Array.Empty<byte>();
@@ -85,6 +88,7 @@ public sealed class ExternalLogTail : IDisposable
     private readonly string _diagnosticId = Guid.NewGuid().ToString("N")[..12];
     private readonly FailureLog.RepeatedFailure _readFailure;
     private readonly FailureLog.RepeatedFailure _enumerationFailure;
+    private readonly FailureLog.RepeatedFailure _unreadProbeFailure;
     private string _note = string.Empty;
     private bool _disposed;
 
@@ -110,6 +114,7 @@ public sealed class ExternalLogTail : IDisposable
         _captureModelErrors = captureModelErrors;
         _readFailure = new("external-log-tail.read", correlation: _diagnosticId);
         _enumerationFailure = new("external-log-tail.enumerate", correlation: _diagnosticId);
+        _unreadProbeFailure = new("external-log-tail.probe-unread", correlation: _diagnosticId);
         _errorWatchStart = trackCaptureBaseline ? DateTime.UtcNow.Ticks : 0;
         var expanded = Environment.ExpandEnvironmentVariables((path ?? string.Empty).Trim());
         _rootPath = expanded.Length == 0 ? string.Empty : Path.GetFullPath(expanded,
@@ -138,7 +143,11 @@ public sealed class ExternalLogTail : IDisposable
                 _files[file] = cursor;
             }
         }
-        catch (Exception ex) { SetError(ex); }
+        catch (Exception ex) {
+            if (FailureLog.HandledRouteTraceEnabled)
+                FailureLog.Write("catch-route.delegated.external-log-tail.external-log-tail.b3ccb3fe", handledRoute: true);
+            SetError(ex);
+        }
         if (analyzePanel) _modelUsage = TaskLogModel.Acquire();
     }
 
@@ -156,15 +165,14 @@ public sealed class ExternalLogTail : IDisposable
             foreach (var file in Candidates())
             {
                 using var stream = Open(file);
-                var buffer = new byte[512 * 1024];
-                var read = stream.Read(buffer, 0, buffer.Length);
-                if (read <= 0) { continue; }
-
-                var detected = ExternalLogGrammar.DetectMaafw(Encoding.Latin1.GetString(buffer, 0, read));
+                var detected = ExternalLogGrammar.ProbeMaafw(stream);
                 if (detected is not null) { return detected; }
             }
         }
-        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) {
+            if (FailureLog.HandledRouteTraceEnabled)
+                FailureLog.Write("catch-route.normal.external-log-tail.probe-maafw.d6a18ad2", handledRoute: true);
+        }
         catch (Exception error)
         {
             FailureLog.Write("external-log-tail.probe-format", error, _diagnosticId, level: FailureLog.Level.Warning);
@@ -194,30 +202,32 @@ public sealed class ExternalLogTail : IDisposable
 
                 try
                 {
-                    foreach (var file in Candidates())
-                    {
-                        if (!_files.TryGetValue(file, out var cursor))
-                        {
-                            return true;
-                        }
-
-                        using var stream = Open(file);
-                        if (stream.Length != cursor.Offset ||
-                            !ReadAnchor(stream, cursor.Offset).SequenceEqual(cursor.Anchor))
-                        {
-                            return true;
-                        }
-                    }
-
-                    return false;
+                    var unread = ProbeUnreadData();
+                    _unreadProbeFailure.End(recovered: true);
+                    return unread;
                 }
-                catch
+                catch (Exception error)
                 {
+                    if (FailureLog.HandledRouteTraceEnabled)
+                        FailureLog.Write("catch-route.delegated.external-log-tail.has-unread-data.6b0aceac", handledRoute: true);
+                    // Rotation can remove a file between listing and opening it.
+                    if (error is not FileNotFoundException) _unreadProbeFailure.Report(error);
                     // 无法可靠检查时保守地要求调用方再做一次有界 drain。
                     return true;
                 }
             }
         }
+    }
+
+    private bool ProbeUnreadData()
+    {
+        foreach (var file in Candidates())
+        {
+            if (!_files.TryGetValue(file, out var cursor)) return true;
+            using var stream = Open(file);
+            if (stream.Length != cursor.Offset || !AnchorMatches(stream, cursor)) return true;
+        }
+        return false;
     }
 
     public IReadOnlyList<ExternalLogLine> Poll(IReadOnlyList<string>? keywords) => Read(keywords, false);
@@ -286,7 +296,11 @@ public sealed class ExternalLogTail : IDisposable
                     _readFailure.End(recovered: true);
                 }
             }
-            catch (Exception ex) { SetError(ex); }
+            catch (Exception ex) {
+                if (FailureLog.HandledRouteTraceEnabled)
+                    FailureLog.Write("catch-route.delegated.external-log-tail.read.2740ad0a", handledRoute: true);
+                SetError(ex);
+            }
             if (final)
             {
                 RawErrorCaptureId = string.Empty;
@@ -306,8 +320,16 @@ public sealed class ExternalLogTail : IDisposable
         // GetAttributes 保留权限错误；File.Exists/Directory.Exists 会把它们掩盖为不存在。
         FileAttributes attributes;
         try { attributes = File.GetAttributes(_rootPath); }
-        catch (FileNotFoundException) { return Array.Empty<string>(); }
-        catch (DirectoryNotFoundException) { throw new DirectoryNotFoundException($"日志目录不存在：{_rootPath}"); }
+        catch (FileNotFoundException) {
+            if (FailureLog.HandledRouteTraceEnabled)
+                FailureLog.Write("catch-route.normal.external-log-tail.candidates.ec337ae2", handledRoute: true);
+            return Array.Empty<string>();
+        }
+        catch (DirectoryNotFoundException) {
+            if (FailureLog.HandledRouteTraceEnabled)
+                FailureLog.Write("catch-route.forwarded.external-log-tail.candidates.68cc0c81", handledRoute: true);
+            throw new DirectoryNotFoundException($"日志目录不存在：{_rootPath}");
+        }
         if ((attributes & FileAttributes.Directory) == 0)
         {
             // 直接指定了文件：模式与递归都不参与（用户已经说清楚要哪一份）
@@ -346,6 +368,8 @@ public sealed class ExternalLogTail : IDisposable
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
             {
+                if (FailureLog.HandledRouteTraceEnabled)
+                    FailureLog.Write("catch-route.delegated.external-log-tail.enumerate-matches.6cbc22ad", handledRoute: true);
                 firstError ??= error;
             }
 
@@ -406,7 +430,7 @@ public sealed class ExternalLogTail : IDisposable
             _files[path] = cursor;
         }
         else if (creation != cursor.Creation || stream.Length < cursor.Offset ||
-                 !ReadAnchor(stream, cursor.Offset).SequenceEqual(cursor.Anchor))
+                 !AnchorMatches(stream, cursor))
         {
             // baseline 之后的截断/重建也必须从零开始，不能 Math.Min(baseline, length)。
             cursor = new Cursor(path) { Creation = creation };
@@ -418,20 +442,21 @@ public sealed class ExternalLogTail : IDisposable
         // 上一拍可能在输出上限处停止，但完整行已经在 Pending 中。
         // 必须先消费这些字节，否则文件 EOF 时不会进入下面的读取循环。
         ExtractLines(cursor, result, keywords, false);
-        var buffer = new byte[4096];
+        var before = cursor.Offset;
+        Span<byte> buffer = before < end ? stackalloc byte[4096] : Span<byte>.Empty;
         while (stream.Position < end && bytesRemaining > 0 && result.Count < MaxOutputLinesPerPoll)
         {
-            var read = stream.Read(buffer, 0, (int)Math.Min(Math.Min(buffer.Length, bytesRemaining),
-                end - stream.Position));
+            var count = (int)Math.Min(Math.Min(buffer.Length, bytesRemaining), end - stream.Position);
+            var read = stream.Read(buffer[..count]);
             if (read == 0) { break; }
-            var consumed = AppendBytes(cursor, buffer, read, result, keywords);
+            var consumed = AppendBytes(cursor, buffer[..read], result, keywords);
             // 只有已保存到 cursor 或已转换为输出的字节才提交 offset。若行数上限
             // 截断了本次 buffer，下一拍会从这个 offset 重新读取未提交的尾部。
             cursor.Offset += consumed;
             bytesRemaining -= consumed;
             if (consumed < read) { break; }
         }
-        cursor.Anchor = ReadAnchor(stream, cursor.Offset);
+        if (cursor.Offset != before) cursor.Anchor = ReadAnchor(stream, cursor.Offset);
         if (final && cursor.Offset >= end && result.Count < MaxOutputLinesPerPoll)
         {
             FlushFinal(cursor, result, keywords);
@@ -454,7 +479,7 @@ public sealed class ExternalLogTail : IDisposable
         }
     }
 
-    private int AppendBytes(Cursor cursor, byte[] buffer, int count, List<ExternalLogLine> result,
+    private int AppendBytes(Cursor cursor, ReadOnlySpan<byte> buffer, List<ExternalLogLine> result,
         IReadOnlyList<string>? keywords)
     {
         if (!cursor.DiscardingOversizeLine && cursor.Pending.Count >= MaxPendingBytes &&
@@ -469,15 +494,17 @@ public sealed class ExternalLogTail : IDisposable
         }
 
         var i = 0;
-        for (; i < count && result.Count < MaxOutputLinesPerPoll; i++)
+        while (i < buffer.Length && result.Count < MaxOutputLinesPerPoll)
         {
             if (cursor.DiscardingOversizeLine)
             {
-                ConsumeDiscardedByte(cursor, buffer[i], result, keywords);
+                ConsumeDiscardedByte(cursor, buffer[i++], result, keywords);
                 continue;
             }
 
-            cursor.Pending.Add(buffer[i]);
+            var take = Math.Min(buffer.Length - i, MaxPendingBytes - cursor.Pending.Count);
+            AppendSpan(cursor.Pending, buffer.Slice(i, take));
+            i += take;
             if (cursor.Pending.Count < MaxPendingBytes || result.Count >= MaxOutputLinesPerPoll) { continue; }
 
             ExtractLines(cursor, result, keywords, false);
@@ -497,6 +524,14 @@ public sealed class ExternalLogTail : IDisposable
         return i;
     }
 
+    // 只在 _sync 锁下同步复制；任何调用层都不持有跨修改、跨回调的 Span。
+    private static void AppendSpan(List<byte> target, ReadOnlySpan<byte> source)
+    {
+        var previous = target.Count;
+        CollectionsMarshal.SetCount(target, previous + source.Length);
+        source.CopyTo(CollectionsMarshal.AsSpan(target)[previous..]);
+    }
+
     private void ExtractLines(Cursor cursor, List<ExternalLogLine> result,
         IReadOnlyList<string>? keywords, bool final)
     {
@@ -505,8 +540,7 @@ public sealed class ExternalLogTail : IDisposable
             // 跨 Poll 的 BOM 和多字节字符暂存原始字节，完整行到达后才解码。
             // \r 也算行界：只有进度条的程序可能整段都没有 \n。
             if (!final && cursor.Pending.Count < 4 && !HasLineBreak(cursor.Pending)) { return; }
-            var bytes = cursor.Pending.ToArray();
-            var bomLength = FindBom(bytes, out var encoding);
+            var bomLength = FindBom(CollectionsMarshal.AsSpan(cursor.Pending), out var encoding);
             cursor.BomEncoding = encoding;
             cursor.HeaderChecked = true;
             if (bomLength > 0)
@@ -518,9 +552,15 @@ public sealed class ExternalLogTail : IDisposable
         var width = GetEncodingWidth(cursor);
         var bigEndian = IsBigEndian(cursor);
         var start = 0;
-        var i = 0;
+        var i = cursor.ScanStart;
         while (i + width <= cursor.Pending.Count)
         {
+            if (width == 1)
+            {
+                var distance = CollectionsMarshal.AsSpan(cursor.Pending)[i..].IndexOfAny((byte)10, (byte)13);
+                if (distance < 0) { i = cursor.Pending.Count; break; }
+                i += distance;
+            }
             if (IsLineFeed(cursor.Pending, i, width, bigEndian))
             {
                 EmitSegment(cursor, start, i - start, result, keywords);
@@ -552,7 +592,7 @@ public sealed class ExternalLogTail : IDisposable
                 // 孤立的 \r：进度刷新，整段覆盖进 Progress，不直接产出
                 cursor.Progress.Clear();
                 cursor.ProgressStart = cursor.PendingStart + start;
-                if (i > start) { cursor.Progress.AddRange(cursor.Pending.GetRange(start, i - start)); }
+                if (i > start) AppendSpan(cursor.Progress, CollectionsMarshal.AsSpan(cursor.Pending)[start..i]);
                 start = next;
                 i = start;
                 continue;
@@ -561,6 +601,7 @@ public sealed class ExternalLogTail : IDisposable
             i += width;
         }
 
+        cursor.ScanStart = i - start;
         if (start > 0)
         {
             cursor.Pending.RemoveRange(0, start);
@@ -574,8 +615,9 @@ public sealed class ExternalLogTail : IDisposable
             {
                 // 收尾时还有半行：它同样覆盖了之前那一段进度，直接发它
                 cursor.Progress.Clear();
-                AddLine(cursor, cursor.Pending.ToArray(), result, keywords);
+                AddLine(cursor, CollectionsMarshal.AsSpan(cursor.Pending), result, keywords);
                 cursor.Pending.Clear();
+                cursor.ScanStart = 0;
             }
             else
             {
@@ -597,7 +639,7 @@ public sealed class ExternalLogTail : IDisposable
         if (count > 0)
         {
             cursor.Progress.Clear();
-            AddLine(cursor, cursor.Pending.GetRange(start, count).ToArray(), result, keywords,
+            AddLine(cursor, CollectionsMarshal.AsSpan(cursor.Pending).Slice(start, count), result, keywords,
                 lineStart: cursor.PendingStart + start);
             return;
         }
@@ -612,7 +654,7 @@ public sealed class ExternalLogTail : IDisposable
     private void FlushProgress(Cursor cursor, List<ExternalLogLine> result, IReadOnlyList<string>? keywords)
     {
         if (cursor.Progress.Count == 0 || result.Count >= MaxOutputLinesPerPoll) { return; }
-        AddLine(cursor, cursor.Progress.ToArray(), result, keywords, lineStart: cursor.ProgressStart);
+        AddLine(cursor, CollectionsMarshal.AsSpan(cursor.Progress), result, keywords, lineStart: cursor.ProgressStart);
         cursor.Progress.Clear();
     }
 
@@ -628,10 +670,11 @@ public sealed class ExternalLogTail : IDisposable
         if (IsLineFeed(cursor.DiscardProbe, 0, width, bigEndian) ||
             IsCarriageReturn(cursor.DiscardProbe, 0, width, bigEndian))
         {
-            AddLine(cursor, cursor.Pending.ToArray(), result, keywords, wasTruncated: true);
+            AddLine(cursor, CollectionsMarshal.AsSpan(cursor.Pending), result, keywords, wasTruncated: true);
             cursor.PendingStart += cursor.Pending.Count + cursor.DiscardedBytes;
             cursor.DiscardedBytes = 0;
             cursor.Pending.Clear();
+            cursor.ScanStart = 0;
             cursor.DiscardingOversizeLine = false;
         }
 
@@ -642,8 +685,9 @@ public sealed class ExternalLogTail : IDisposable
     {
         if (cursor.DiscardingOversizeLine)
         {
-            AddLine(cursor, cursor.Pending.ToArray(), result, keywords, wasTruncated: true);
+            AddLine(cursor, CollectionsMarshal.AsSpan(cursor.Pending), result, keywords, wasTruncated: true);
             cursor.Pending.Clear();
+            cursor.ScanStart = 0;
             cursor.DiscardProbe.Clear();
             cursor.DiscardingOversizeLine = false;
             return;
@@ -652,7 +696,7 @@ public sealed class ExternalLogTail : IDisposable
         ExtractLines(cursor, result, keywords, true);
     }
 
-    private void AddLine(Cursor cursor, byte[] bytes, List<ExternalLogLine> result, IReadOnlyList<string>? keywords,
+    private void AddLine(Cursor cursor, ReadOnlySpan<byte> bytes, List<ExternalLogLine> result, IReadOnlyList<string>? keywords,
         bool wasTruncated = false, long? lineStart = null)
     {
         if (wasTruncated)
@@ -668,7 +712,11 @@ public sealed class ExternalLogTail : IDisposable
         else
         {
             try { text = StrictUtf8.GetString(bytes); }
-            catch (DecoderFallbackException) { text = Encoding.GetEncoding(936).GetString(bytes); }
+            catch (DecoderFallbackException) {
+                if (FailureLog.HandledRouteTraceEnabled)
+                    FailureLog.Write("catch-route.normal.external-log-tail.add-line.7ede6a9a", handledRoute: true);
+                text = Encoding.GetEncoding(936).GetString(bytes);
+            }
         }
 
         var raw = text.TrimEnd('\r');
@@ -789,7 +837,7 @@ public sealed class ExternalLogTail : IDisposable
         cursor.HeaderChecked = cursor.Offset > 0;
     }
 
-    private static int FindBom(byte[] b, out Encoding? encoding)
+    private static int FindBom(ReadOnlySpan<byte> b, out Encoding? encoding)
     {
         encoding = null;
         if (b.Length >= 4 && b[0] == 0xFF && b[1] == 0xFE && b[2] == 0 && b[3] == 0)
@@ -805,9 +853,21 @@ public sealed class ExternalLogTail : IDisposable
         return 0;
     }
 
+    // 即使长度相同也必须核对旧尾部，避免替换或截断后重写时沿用错误光标。
+    private static bool AnchorMatches(FileStream stream, Cursor cursor)
+    {
+        var length = (int)Math.Min(64, cursor.Offset);
+        if (length != cursor.Anchor.Length) return false;
+        if (length == 0) return true;
+        Span<byte> current = stackalloc byte[length];
+        stream.Position = cursor.Offset - length;
+        return stream.ReadAtLeast(current, length, throwOnEndOfStream: false) == length
+            && current.SequenceEqual(cursor.Anchor);
+    }
+
     private static byte[] ReadAnchor(FileStream stream, long offset)
     {
-        if (offset > stream.Length) { return Array.Empty<byte>(); }
+        if (offset == 0 || offset > stream.Length) { return Array.Empty<byte>(); }
         var bytes = new byte[(int)Math.Min(64, offset)];
         stream.Position = offset - bytes.Length;
         var read = stream.Read(bytes, 0, bytes.Length);
@@ -816,7 +876,7 @@ public sealed class ExternalLogTail : IDisposable
     }
 
     private static FileStream Open(string path) =>
-        new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1);
 
     private void SetError(Exception ex)
     {
@@ -831,6 +891,7 @@ public sealed class ExternalLogTail : IDisposable
             _disposed = true;
             _readFailure.End(recovered: false);
             _enumerationFailure.End(recovered: false);
+            _unreadProbeFailure.End(recovered: false);
             _pipeline.EndDiagnostics();
             _panelQueue.Clear();
             _files.Clear(); // FileStream 只在每拍读取期间持有，均由 using 释放。

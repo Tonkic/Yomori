@@ -126,6 +126,10 @@ namespace Yomori.Services
 
         [DllImport(Lib, CallingConvention = CC)]
         internal static extern int ycn_rdp_avc444_present_v1(int session, ref IntPtr presenter, out IntPtr swapChain, out uint width, out uint height);
+        [DllImport(Lib, CallingConvention = CC)]
+        internal static extern unsafe int ycn_rdp_avc444_present_sample_v1(int session, ref IntPtr presenter,
+            out IntPtr swapChain, out uint width, out uint height, ulong sampleTicket, ulong sampleAfter,
+            byte* sampleLuma, uint sampleCapacity, out ulong sampleTick);
 
         [DllImport(Lib, CallingConvention = CC)]
         internal static extern void ycn_rdp_avc444_release_v1(IntPtr presenter);
@@ -400,6 +404,8 @@ namespace Yomori.Services
             }
             catch (Exception error) when (IsNativeAvailabilityFailure(error))
             {
+                if (FailureLog.HandledRouteTraceEnabled)
+                    FailureLog.Write("catch-route.delegated.rdp-native-interop.set-global-decode-p.83cd54c4", handledRoute: true);
                 s_decodePauseFailure.Observe(error.HResult, error: error);
             }
         }

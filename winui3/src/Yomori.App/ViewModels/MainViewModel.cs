@@ -25,45 +25,6 @@ using Yomori.Views;
 
 namespace Yomori.ViewModels;
 
-/// <summary>日志页展示用的一行：原字符串只读解析成级别徽章 + 时间 + 正文，不改 LogLines 数据源。</summary>
-public sealed class LogLineView
-{
-    public LogLineView(string text)
-    {
-        Text = text ?? string.Empty;
-        var end = Text.IndexOf(']');
-        Time = end > 0 ? Text[1..end] : string.Empty;
-        Message = end > 0 && end + 2 <= Text.Length ? Text[(end + 2)..] : Text;
-        Level = DetectLevel(Text);
-        (BadgeText, Glyph, LevelBrush) = Level switch
-        {
-            "Error" => ("错误", "\uE711", new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0xFF, 0x5B, 0x5B))),
-            "Warning" => ("警告", "\uE814", new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0xE8, 0xA3, 0x3A))),
-            "Success" => ("完成", "\uE73E", new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0x6C, 0xCB, 0x8C))),
-            _ => ("信息", "\uF138", new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0x7A, 0x7A, 0x85))),
-        };
-    }
-
-    public string Text { get; }
-    public string Time { get; }
-    public string Message { get; }
-    public string Level { get; }
-    public string BadgeText { get; }
-    public string Glyph { get; }
-    public Brush LevelBrush { get; }
-
-    private static string DetectLevel(string text) =>
-        text.Contains("错误", StringComparison.Ordinal) || text.Contains("失败", StringComparison.Ordinal)
-        || text.Contains("异常", StringComparison.Ordinal) || text.Contains("error", StringComparison.OrdinalIgnoreCase)
-            ? "Error"
-            : text.Contains("警告", StringComparison.Ordinal) || text.Contains("warn", StringComparison.OrdinalIgnoreCase)
-                ? "Warning"
-                : text.Contains("完成", StringComparison.Ordinal) || text.Contains("成功", StringComparison.Ordinal)
-                  || text.Contains("已保存", StringComparison.Ordinal)
-                    ? "Success"
-                    : "Info";
-}
-
 /// <summary>
 /// 全局视图模型：配置、任务队列、运行状态、日志、统计。
 /// 所有来自执行器线程的回调都会先切回 UI 线程再更新绑定属性。
@@ -123,7 +84,7 @@ public sealed partial class MainViewModel : ObservableObject
     /// </summary>
     private readonly UuSessionFixScheduler _uuFixScheduler;
 
-    /// <summary>连接后延迟回收工作集（结构照 UuSessionFixScheduler：静置再执行）。</summary>
+    /// <summary>连接成功后延迟整理一次主进程的常驻工作集。</summary>
     private readonly WorkingSetTrimScheduler _workingSetTrimScheduler;
 
     private ScriptRunner? _runner;
@@ -174,8 +135,7 @@ public sealed partial class MainViewModel : ObservableObject
         _workingSetTrimScheduler = new WorkingSetTrimScheduler(
             _dispatcher,
             AppendLog,
-            () => Config.TrimWorkingSetOnIdle,
-            () => IsRunning);
+            () => Config.TrimWorkingSetOnIdle);
         _configManager = new ConfigManager(AppPaths.ConfigPath);
         _logger = new FileLogger(AppPaths.LogDir, bindLog: DiagnosticRun.BindLog);
         var modelLogger = _logger;
@@ -236,8 +196,7 @@ public sealed partial class MainViewModel : ObservableObject
         // 日志与统计集合必须在 StartListeners 之前就位：StartListeners 内部遇到端口或
         // agent.key 权限问题会立即同步调用 AppendLog，若集合尚未创建会直接抛 NullReferenceException
         // 中断 MainViewModel 构造并导致后续 XAML 绑定空指针崩溃。
-        LogLines = new ObservableCollection<string>();
-        FilteredLogLines = new ObservableCollection<LogLineView>();
+        _displayLogs = new(MaxLogLines, ShouldShowLogLine, static (line, level) => new LogLineView(line, level));
 
         // 通知中心：每次启动都从空列表开始（历史通知只对当时那一刻有意义，
         // 见 NotificationCenter.ResetOnStartup 的说明）。挂变更回调之后
@@ -716,14 +675,6 @@ public sealed partial class MainViewModel : ObservableObject
                 FailureLog.Write("memory.sample-embedded", ex, connection.Key, code: client.Session);
             }
         }
-
-        // 长时间挂着时工作集会被零散触碰慢慢拉回去，隔 30 分钟补清一次。
-        // 只有「有连接且没有任务在跑」才做；调度器内部还有最小间隔闸门。
-        if (connections.Any(c => c.Client is not null))
-        {
-            try { _workingSetTrimScheduler.NotifyIdle(30); }
-            catch (Exception ex) { FailureLog.Write("memory.schedule-idle-trim", ex); }
-        }
     }
 
     // ---------------- 配置 ----------------
@@ -906,10 +857,13 @@ public sealed partial class MainViewModel : ObservableObject
         private set => SetProperty(ref _progressText, value);
     }
 
-    public ObservableCollection<string> LogLines { get; }
+    private readonly LogDisplayWindow<LogLineView> _displayLogs;
+    public ObservableCollection<string> LogLines => _displayLogs.Visible;
 
     /// <summary>O2：按级别筛选后的只读展示集合；原始 <see cref="LogLines"/> / 磁盘日志不变。</summary>
-    public ObservableCollection<LogLineView> FilteredLogLines { get; }
+    public ObservableCollection<LogLineView> FilteredLogLines => _displayLogs.Filtered;
+    internal void AttachLogPage() => _displayLogs.Attach();
+    internal void DetachLogPage() => _displayLogs.Detach();
 
     private string _logLevelFilter = "all";
 
@@ -928,24 +882,6 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
-    private bool MatchesLogFilter(string line)
-    {
-        var text = line ?? string.Empty;
-        return _logLevelFilter switch
-        {
-            "errors" => text.Contains("错误", StringComparison.Ordinal)
-                        || text.Contains("失败", StringComparison.Ordinal)
-                        || text.Contains("异常", StringComparison.Ordinal)
-                        || text.Contains("error", StringComparison.OrdinalIgnoreCase),
-            "warnings" => text.Contains("错误", StringComparison.Ordinal)
-                          || text.Contains("失败", StringComparison.Ordinal)
-                          || text.Contains("异常", StringComparison.Ordinal)
-                          || text.Contains("警告", StringComparison.Ordinal)
-                          || text.Contains("warn", StringComparison.OrdinalIgnoreCase),
-            _ => true,
-        };
-    }
-
     private void ApplyLogFilter()
     {
         if (!_dispatcher.HasThreadAccess)
@@ -953,39 +889,24 @@ public sealed partial class MainViewModel : ObservableObject
             Post(ApplyLogFilter);
             return;
         }
-
-        FilteredLogLines.Clear();
-        foreach (var line in _logBacklog)
-        {
-            if (ShouldShowLogLine(line) && MatchesLogFilter(line))
-            {
-                FilteredLogLines.Add(new LogLineView(line));
-            }
-        }
+        _displayLogs.Filter(_logLevelFilter);
     }
-
-    /// <summary>
-    /// 本次会话产生过的全部日志行（不按开发者模式过滤，上限同样是 <see cref="MaxLogLines"/>）。
-    ///
-    /// 留着它是为了让「开发者模式」开关一拨动就能**立刻**重排日志页：只按新开关决定
-    /// 往后收不收诊断行（<c>[embed]</c> / <c>[memory]</c>）的话，用户拨开开关后要等下一行
-    /// 诊断（内存探针最长十几秒、内嵌画面最长 5 秒，还得正好挂着画面）才看出变化，
-    /// 会以为开关坏了。
-    /// </summary>
-    private readonly Queue<string> _logBacklog = new();
 
     internal IReadOnlyList<RuntimeStatsRun> StatsRuns { get; private set; } = Array.Empty<RuntimeStatsRun>();
     internal DateTime StatsThrough { get; private set; } = DateTime.Today;
     internal event Action? StatsUpdated;
+    internal event Action? StatsRefreshFailed;
+    internal bool HasStatsTimeline { get; private set; }
+
+    internal void ReleaseUnusedTimeline()
+    {
+        if (StatsUpdated is not null) return;
+        HasStatsTimeline = false;
+        StatsRuns = Array.Empty<RuntimeStatsRun>();
+    }
 
     /// <summary>首页展示的累计平均耗时，按任务执行次数加权。</summary>
     public string StatsAverageText { get; private set; } = "00:00";
-
-    /// <summary>
-    /// 本次会话里是不是**真的**藏起过诊断行（<c>[embed]</c> / <c>[memory]</c>）。
-    /// 只在 false → true 那一刻发一次变更通知，不用每条日志都刷一遍绑定。
-    /// </summary>
-    private bool _hasHiddenDiagnosticLine;
 
     /// <summary>
     /// 「运行日志」页上那句提示：开发者模式关着、并且确实藏过诊断行时才显示，
@@ -995,7 +916,7 @@ public sealed partial class MainViewModel : ObservableObject
     /// 页面上凭空多一行提示只是噪声。
     /// </summary>
     public Visibility DiagnosticLogHintVisibility =>
-        !Config.DeveloperMode && _hasHiddenDiagnosticLine ? Visibility.Visible : Visibility.Collapsed;
+        !Config.DeveloperMode && _displayLogs.HasHidden ? Visibility.Visible : Visibility.Collapsed;
 
     public event EventHandler<int>? ShutdownPromptRequested;
     public event EventHandler<string>? StopNoticeRequested;
@@ -1077,6 +998,8 @@ public sealed partial class MainViewModel : ObservableObject
                 }
                 catch (Exception ex)
                 {
+                    FailureLog.Write("account-policy.startup-check", ex,
+                        level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
                     var detail = ex.Message.Length == 0 ? ex.GetType().Name : ex.Message;
                     AppendLog("[账户策略] 启动巡检失败：" + detail);
                 }
@@ -1144,6 +1067,7 @@ public sealed partial class MainViewModel : ObservableObject
             }
             catch (Exception ex)
             {
+                FailureLog.Write("account-policy.maintain", ex, level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
                 var detail = ex.Message.Length == 0 ? ex.GetType().Name : ex.Message;
                 AppendLog($"[账户策略] {source} 失败：{detail}");
             }
@@ -1951,6 +1875,7 @@ public sealed partial class MainViewModel : ObservableObject
             case nameof(TaskConfig.ChannelDisplay):
             case nameof(TaskConfig.ScopeOrder):
             case nameof(TaskConfig.ScopeOrderText):
+            case nameof(TaskConfig.CanConfigurePreviewStall):
             case nameof(TaskConfig.AccessibleName):
                 return;
         }
@@ -2854,6 +2779,7 @@ public sealed partial class MainViewModel : ObservableObject
             return;
         }
         run.PausedByController = paused;
+        InterruptStallPreview(run);
         RaisePanelChanged();
     }
 
@@ -3322,25 +3248,8 @@ public sealed partial class MainViewModel : ObservableObject
     /// <summary>关闭 UU 修复开关：取消尚未开始的等待。</summary>
     public void CancelUuFixSchedule() => _uuFixScheduler.Cancel();
 
-    /// <summary>
-    /// 报告一次「连接状态变化」，由调度器在静置 10 秒后回收一次工作集。
-    ///
-    /// <para>为什么不立刻回收：连接时 D3D 设备、交换链、staging、解码表面正在分配并上首帧，
-    /// 此刻刷工作集会把刚写热的页赶走，下一帧全硬缺页。规则与 UU 修复一致 ——
-    /// 「最后一次连接动作之后静置再执行」，两路先后连上只清一次。</para>
-    /// </summary>
-    public void NotifyWorkingSetTrim(string source)
-    {
-        if (!Config.TrimWorkingSetOnIdle)
-        {
-            return;
-        }
-
-        _workingSetTrimScheduler.Notify(source);
-    }
-
-    /// <summary>取消尚未执行的工作集回收（退出时用）。</summary>
-    public void CancelWorkingSetTrim() => _workingSetTrimScheduler.Cancel();
+    /// <summary>退出时永久停止连接后的工作集回收。</summary>
+    internal void DisposeWorkingSetTrim() => _workingSetTrimScheduler.Dispose();
 
     /// <summary>
     /// 请求一次「把控制台切回主控会话」。调用点必须是连接批次收敛之后，
@@ -3608,38 +3517,9 @@ public sealed partial class MainViewModel : ObservableObject
             return;
         }
 
-        _logBacklog.Enqueue(line);
-        while (_logBacklog.Count > MaxLogLines)
-        {
-            _logBacklog.Dequeue();
-        }
-
-        if (!ShouldShowLogLine(line))
-        {
-            // 第一次藏东西时才通知界面 —— 见 _hasHiddenDiagnosticLine 的注释
-            if (!_hasHiddenDiagnosticLine)
-            {
-                _hasHiddenDiagnosticLine = true;
-                OnPropertyChanged(nameof(DiagnosticLogHintVisibility));
-            }
-
-            return;
-        }
-
-        LogLines.Add(line);
-        while (LogLines.Count > MaxLogLines)
-        {
-            LogLines.RemoveAt(0);
-        }
-
-        if (MatchesLogFilter(line))
-        {
-            FilteredLogLines.Add(new LogLineView(line));
-            while (FilteredLogLines.Count > MaxLogLines)
-            {
-                FilteredLogLines.RemoveAt(0);
-            }
-        }
+        var wasHidden = _displayLogs.HasHidden;
+        _displayLogs.Append(line);
+        if (wasHidden != _displayLogs.HasHidden) OnPropertyChanged(nameof(DiagnosticLogHintVisibility));
     }
 
     /// <summary>
@@ -3662,47 +3542,18 @@ public sealed partial class MainViewModel : ObservableObject
             && !line.Contains(MemoryLogTag, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
-    /// 开发者模式拨动后重排日志页：打开时把攒着的 <c>[embed]</c> 行补回来，
-    /// 关闭时把已经显示在页面上的那些收掉。
-    ///
-    /// 只改数据与 <see cref="_hasHiddenDiagnosticLine"/>，属性变更通知交给调用方发
-    /// （<see cref="DiagnosticLogHintVisibility"/> 同时取决于这个字段和配置开关，
-    /// 分开发容易漏掉一边）。
-    /// </summary>
-    private void RefreshLogFilter()
-    {
-        if (!_dispatcher.HasThreadAccess)
-        {
-            Post(RefreshLogFilter);
-            return;
-        }
-
-        LogLines.Clear();
-        var hidden = false;
-        foreach (var line in _logBacklog)
-        {
-            // LogLines 与 _logBacklog 各自受 MaxLogLines 约束，筛完的行数只会更少
-            if (ShouldShowLogLine(line))
-            {
-                LogLines.Add(line);
-            }
-            else
-            {
-                hidden = true;
-            }
-        }
-
-        _hasHiddenDiagnosticLine = hidden;
-        ApplyLogFilter();
-    }
-
-    /// <summary>
-    /// 配置里会直接影响界面的开关（当前只有开发者模式）改完要立刻重排日志页。
+    /// 开发者模式即时更新日志可见性，关闭内存回收立即取消当前计时。
     /// 设置页那边 <c>x:Bind</c> 改的就是这同一个 <see cref="Config"/> 实例，钩在这里最省事
     /// （也顺带覆盖了以后任何一处程序化改动）。
     /// </summary>
     private void OnConfigPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(AppConfig.TrimWorkingSetOnIdle) && !Config.TrimWorkingSetOnIdle)
+        {
+            _workingSetTrimScheduler.Cancel();
+            return;
+        }
+
         if (e.PropertyName != nameof(AppConfig.DeveloperMode))
         {
             return;
@@ -3717,21 +3568,18 @@ public sealed partial class MainViewModel : ObservableObject
             return;
         }
 
-        RefreshLogFilter();
+        _displayLogs.RefreshVisibility();
         OnPropertyChanged(nameof(DiagnosticLogHintVisibility));
     }
 
-    public void ClearLogs()
-    {
-        _logBacklog.Clear();
-        LogLines.Clear();
-        FilteredLogLines.Clear();
+    public void ClearLogs() => ClearLogsWithUndo();
 
-        if (_hasHiddenDiagnosticLine)
-        {
-            _hasHiddenDiagnosticLine = false;
-            OnPropertyChanged(nameof(DiagnosticLogHintVisibility));
-        }
+    internal string[] ClearLogsWithUndo()
+    {
+        var wasHidden = _displayLogs.HasHidden;
+        var saved = _displayLogs.ClearWithUndo();
+        if (wasHidden) OnPropertyChanged(nameof(DiagnosticLogHintVisibility));
+        return saved;
     }
 
     /// <summary>撤销「清空显示」：只恢复内存中的展示行，不写磁盘。</summary>
@@ -3739,32 +3587,13 @@ public sealed partial class MainViewModel : ObservableObject
     {
         if (!_dispatcher.HasThreadAccess)
         {
-            Post(() => RestoreClearedLogs(lines.ToList()));
+            var snapshot = lines.ToArray();
+            Post(() => RestoreClearedLogs(snapshot));
             return;
         }
-
-        foreach (var line in lines)
-        {
-            if (string.IsNullOrEmpty(line))
-            {
-                continue;
-            }
-
-            _logBacklog.Enqueue(line);
-            while (_logBacklog.Count > MaxLogLines)
-            {
-                _logBacklog.Dequeue();
-            }
-
-            if (ShouldShowLogLine(line))
-            {
-                LogLines.Add(line);
-                if (MatchesLogFilter(line))
-                {
-                    FilteredLogLines.Add(new LogLineView(line));
-                }
-            }
-        }
+        var wasHidden = _displayLogs.HasHidden;
+        _displayLogs.Restore(lines);
+        if (wasHidden != _displayLogs.HasHidden) OnPropertyChanged(nameof(DiagnosticLogHintVisibility));
     }
 
     // ---------------- 统计 ----------------
@@ -3798,6 +3627,8 @@ public sealed partial class MainViewModel : ObservableObject
 
     private async Task RefreshStatsAsync(int request, DateTime today, RdpConfig rdp, string correlation)
     {
+        // 在 UI 线程读取需求，不把页面的事件委托带到后台线程。
+        var includeTimeline = StatsUpdated is not null;
         var stage = "runtime-stats.plan-sources";
         try
         {
@@ -3805,28 +3636,34 @@ public sealed partial class MainViewModel : ObservableObject
             {
                 var sources = StatsSourcePlanner.Plan(rdp, RdpSessionService.PayloadSlotDirs());
                 stage = "runtime-stats.load-timeline";
-                var loadedTimeline = RuntimeStatsTimeline.Load(_statsManager.StatsDir, sources, today, correlation);
+                var loadedTimeline = RuntimeStatsTimeline.LoadIfObserved(includeTimeline, _statsManager.StatsDir, sources, today, correlation);
                 stage = "runtime-stats.load-summary";
                 var history = _statsManager.LoadHistory(correlation).Values
-                    .Concat(StatsSourcePlanner.Collect(sources, correlation).SelectMany(source => source.History.Values))
-                    .ToArray();
-                var count = history.Sum(item => (long)item.Count);
-                var averageText = count > 0
-                    ? FormatHelper.FormatSeconds(history.Sum(item => item.TotalSeconds) / count)
-                    : "00:00";
+                    .Concat(StatsSourcePlanner.Collect(sources, correlation).SelectMany(source => source.History.Values));
+                long count = 0, total = 0;
+                foreach (var item in history)
+                {
+                    count = checked(count + item.Count);
+                    total = checked(total + item.TotalSeconds);
+                }
+                var averageText = count > 0 ? FormatHelper.FormatSeconds(total / count) : "00:00";
                 return (loadedTimeline, averageText);
             });
             stage = "runtime-stats.publish-refresh";
             await RunOnUiThreadAsync(() =>
             {
                 if (request != _statsRequestSeq) return;
-                StatsRuns = timeline;
-                StatsThrough = today;
+                if (timeline is not null && StatsUpdated is not null)
+                {
+                    StatsRuns = timeline;
+                    StatsThrough = today;
+                    HasStatsTimeline = true;
+                }
                 StatsAverageText = average;
                 try { OnPropertyChanged(nameof(StatsAverageText)); }
                 catch (Exception error) { FailureLog.Write("runtime-stats.notify-average", error, correlation, request); }
                 var observers = StatsUpdated;
-                if (observers is null) return;
+                if (observers is null || timeline is null || request != _statsRequestSeq) return;
                 foreach (Action observer in observers.GetInvocationList())
                 {
                     try { observer(); }
@@ -3837,6 +3674,17 @@ public sealed partial class MainViewModel : ObservableObject
         catch (Exception ex)
         {
             FailureLog.Write(stage, ex, correlation, request);
+            if (includeTimeline)
+            {
+                try
+                {
+                    await RunOnUiThreadAsync(() =>
+                    {
+                        if (request == _statsRequestSeq) StatsRefreshFailed?.Invoke();
+                    }, correlation);
+                }
+                catch (Exception notifyError) { FailureLog.Write("runtime-stats.notify-failure", notifyError, correlation, request); }
+            }
             try { AppendLog($"刷新统计失败，诊断编号 {correlation}。"); }
             catch (Exception error) { FailureLog.Write("runtime-stats.refresh-log-callback", error, correlation, request); }
         }
@@ -4928,6 +4776,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
         catch (Exception ex)
         {
+            FailureLog.Write("local-account.authorize-flow", ex, level: FailureLog.Level.Warning, localOnly: true);
             // fire-and-forget：异常绝不能放出去，否则就是未观察异常
             SetChannelGrantText(channelId, "管理员授权过程出错，详见运行日志。");
             AppendLog($"[账户授权] 异常：{ex.GetType().Name}: {ex.Message}");
@@ -5049,8 +4898,9 @@ public sealed partial class MainViewModel : ObservableObject
             var (edition, editionId, productName) = LocalGroupMembershipService.DetectEdition();
             return $"（诊断：{RdpEditions.Label(edition)}，EditionID={editionId}，ProductName={productName}）";
         }
-        catch
+        catch (Exception error)
         {
+            FailureLog.Write("local-account.format-edition", error, level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
             return "";
         }
     }
@@ -5293,7 +5143,6 @@ public sealed partial class MainViewModel : ObservableObject
         // 独立窗口模式会在下面再进 ConnectSurfaceNow，那里也会通知一次 ——
         // 调度器按状态机合并，重复通知只会重置 18 秒，不会叠加执行。
         NotifyUuFixRelevantAction("连接通道");
-        NotifyWorkingSetTrim("连接通道");
 
         if (UsesMstscaxMode)
         {
@@ -5493,6 +5342,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
         catch (Exception ex)
         {
+            FailureLog.Write("rdp-session.before-connect", ex, level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
             // 检查失败不拦连接：后续连接步骤会报出真实错误，假拦只会让用户卡在原地。
             AppendLog($"[远程桌面] 连接前检查失败：{ex.Message}");
         }
@@ -5514,7 +5364,6 @@ public sealed partial class MainViewModel : ObservableObject
         RdpSessionInfo? reusable, bool singleActive)
     {
         NotifyUuFixRelevantAction("连接通道");
-        NotifyWorkingSetTrim("连接通道");
 
         IsRdpBusy = true;
         RdpStatusText = "正在连接目标会话…";
@@ -5693,7 +5542,11 @@ public sealed partial class MainViewModel : ObservableObject
         // 连上之后补一次静音：音频会话要等媒体流建立才存在，
         // 连接前无法施加，配置里的静音状态只能在这时候补。
         surface.Connected += () =>
+        {
+            _workingSetTrimScheduler.NotifyConnected("内嵌 ActiveX 已连接",
+                () => ReferenceEquals(GetMstscaxSurface(channelId), surface));
             EnqueueUi(() => ApplyPendingMute(channelId), channelId, "apply-surface-mute");
+        };
 
         surface.LoginCompleted += () =>
             EnqueueUi(() =>
@@ -6063,7 +5916,6 @@ public sealed partial class MainViewModel : ObservableObject
         }
 
         NotifyUuFixRelevantAction("MCP 连接通道");
-        NotifyWorkingSetTrim("MCP 连接通道");
 
         if (UsesMstscaxMode)
         {
@@ -6092,7 +5944,11 @@ public sealed partial class MainViewModel : ObservableObject
         foreach (var surface in _channelMstscax.Values)
         {
             try { surface.SuspendForDialog(); }
-            catch (Exception ex) { AppendLog($"[mstscax] 隐藏画面失败：{ex.GetType().Name}"); }
+            catch (Exception ex)
+            {
+                FailureLog.Write("mstscax-host.hide-surface", ex, level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
+                AppendLog($"[mstscax] 隐藏画面失败：{ex.GetType().Name}");
+            }
         }
 
         // 让页面把缓存帧铺上去：原生窗口已藏，XAML 这时才露得出来
@@ -6105,7 +5961,11 @@ public sealed partial class MainViewModel : ObservableObject
         foreach (var surface in _channelMstscax.Values)
         {
             try { surface.ResumeFromDialog(); }
-            catch (Exception ex) { AppendLog($"[mstscax] 恢复画面失败：{ex.GetType().Name}"); }
+            catch (Exception ex)
+            {
+                FailureLog.Write("mstscax-host.resume-surface", ex, level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
+                AppendLog($"[mstscax] 恢复画面失败：{ex.GetType().Name}");
+            }
         }
 
         SurfaceRefreshRequested?.Invoke();
@@ -6507,6 +6367,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
         catch (Exception ex)
         {
+            FailureLog.Write("rdp-session.disconnect-target", ex, level: FailureLog.Level.Warning, localOnly: true);
             AppendLog($"[远程桌面] 断开会话失败：{ex.Message}");
         }
     }
@@ -6789,6 +6650,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
         catch (Exception ex)
         {
+            FailureLog.Write("rdp-surface.save-toggle", ex, level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
             // 开关本身已经生效，不让落盘失败回滚用户刚做的选择；只把问题写进运行日志。
             AppendSurfaceLog(key, $"保存画面开关失败：{ex.Message}");
         }
@@ -7016,6 +6878,8 @@ public sealed partial class MainViewModel : ObservableObject
                 try { await teardown.ConfigureAwait(false); }
                 catch (Exception ex)
                 {
+                    FailureLog.Write("rdp-surface.await-teardown", ex,
+                        level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
                     AppendSurfaceLog(key, "旧连接释放失败：" + ex.Message);
                     return;
                 }
@@ -7092,7 +6956,7 @@ public sealed partial class MainViewModel : ObservableObject
         conn.OnConnected = (_, e) =>
         {
             WriteRdpTrace(key, "rdp_connected", 0, (long)Stopwatch.GetElapsedTime(connectAt).TotalMilliseconds);
-            OnEmbedConnected(conn, e);
+            OnEmbedConnected(conn, client, e);
         };
         conn.OnDisconnected = (_, e) =>
         {
@@ -7140,6 +7004,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
         catch (Exception ex)
         {
+            FailureLog.Write("rdp-surface.begin-connect", ex, level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
             var errDetail = $"连接发起失败：{ex.Message}";
             AppendSurfaceLog(key, errDetail);
             Post(() => RdpStatusText = errDetail);
@@ -7200,16 +7065,14 @@ public sealed partial class MainViewModel : ObservableObject
         return created;
     }
 
-    private void OnEmbedConnected(EmbedConnection conn, (int Session, uint Width, uint Height) e)
+    private void OnEmbedConnected(EmbedConnection conn, RdpEmbeddedClient client, (int Session, uint Width, uint Height) e)
     {
+        // 手动、任务自动和 MCP 连接共用真实成功事件。调度器在 UI 线程复核实例仍有效。
+        _workingSetTrimScheduler.NotifyConnected("内嵌已连接", () => ReferenceEquals(conn.Client, client));
+
         // 原生事件循环线程回调：AppendLog 自带编组；UI 属性必须 Post 到 UI 线程
         // （直接设 RdpStatusText 会触发 x:Bind 跨线程 set_Text → RPC_E_WRONG_THREAD 崩溃）
         AppendSurfaceLog(conn.Key, $"连接建立：桌面 {e.Width}×{e.Height}，画面已嵌入窗口。");
-
-        // 回收工作集必须挂在「真正连上」这里，不能只挂在「连接通道」按钮上：
-        // 任务批次会自动连接通道（2026-11-04 实测：整批自动连接一次都没触发回收，
-        // 因为那条路径不经过按钮入口）。重复写只会重置 10 秒等待，不会多清一次。
-        NotifyWorkingSetTrim("内嵌已连接");
 
         // 手动连接走这里：只有真正连上了才请求切回。
         // 任务批次期间不在这里动手 —— RunChannelsAsync 会在所有通道收敛后统一切一次。
@@ -7218,9 +7081,6 @@ public sealed partial class MainViewModel : ObservableObject
             _ = TriggerControllerSessionReturnAsync("手动连接", true);
         }
 
-        // 刻意不在这里通知：本回调跑在原生渲染线程上，且正处在 D3D/SwapChain 建立的关键路径里。
-        // 用户点「连接通道」时已经通知过一次，这里再插一次只会把 18 秒的等待重置一遍，
-        // 收益为零，却多一次跨线程入队。
         Post(() =>
         {
             if (RdpStatusText.Contains("内嵌连接中", StringComparison.Ordinal))
@@ -8102,6 +7962,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
         catch (Exception ex)
         {
+            FailureLog.Write("rdp-session.find-logoff-target", ex, level: FailureLog.Level.Warning, localOnly: true);
             AppendLog($"[远程桌面] 查找目标会话失败：{ex.Message}");
             return;
         }
@@ -8141,6 +8002,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
         catch (Exception ex)
         {
+            FailureLog.Write("rdp-session.logoff-target", ex, level: FailureLog.Level.Warning, localOnly: true);
             AppendLog($"[远程桌面] 注销会话失败：{ex.Message}");
         }
     }
@@ -8172,6 +8034,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
         catch (Exception ex)
         {
+            FailureLog.Write("rdp-session.confirm-logoff", ex, level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
             AppendLog($"注销确认对话框失败：{ex.Message}");
         }
     }
@@ -8653,6 +8516,8 @@ public sealed partial class MainViewModel : ObservableObject
         try
         {
             commandTasks = tasks.Select(t => t.Clone()).ToList();
+            // Preview observation is controller-only. Do not put the feature into the wire config.
+            foreach (var task in commandTasks) task.PreviewStallEnabled = false;
         }
         catch (Exception ex)
         {
@@ -8792,6 +8657,7 @@ public sealed partial class MainViewModel : ObservableObject
                     return;
                 }
                 session.Begin(command.Id, tasks.Count, DateTimeOffset.Now, command.EnableModelLogErrorScreenshot);
+                TrackStallPreview(session, command.Id, orderedEnabled);
                 trackingCommand = true;
             }, commandId, "track-dispatched-command");
         }
@@ -9083,6 +8949,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
         catch (Exception ex)
         {
+            FailureLog.Write("rdp-session.reconnect-prompt", ex, level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
             AppendLog($"注销引导对话框失败：{ex.Message}");
         }
     }
@@ -9104,6 +8971,8 @@ public sealed partial class MainViewModel : ObservableObject
         var timer = _rdpPollTimer;
         _rdpPollTimer = null;
         timer?.Stop();
+        foreach (var run in _previewStalls.Values) run.Interrupt();
+        _previewStalls.Clear();
     }
 
     /// <summary>
@@ -9191,8 +9060,16 @@ public sealed partial class MainViewModel : ObservableObject
             if (snapshot.Status is { } status)
             {
                 var tick = session.Tick(status, now, timeout);
-                try { ApplyChannelTick(session, tick); }
+                try
+                {
+                    ApplyChannelTick(session, tick);
+                    UpdateStallPreview(session, tick);
+                }
                 finally { if (tick.CompletionSignaled) ReportSessionCompletion(session, tick); }
+            }
+            else
+            {
+                UpdateStallPreview(session, null);
             }
         });
     }
@@ -9652,6 +9529,7 @@ public sealed partial class MainViewModel : ObservableObject
     {
         var batch = _runBatch;
         if (!batch.TryComplete(session, result)) return;
+        EndStallPreview(session);
         _runStoppedOrError |= result.Abnormal || result.Stopped;
         FailureLog.Write(result.Stopped ? "run.part-stopped" : result.Abnormal ? "run.part-failed" : "run.part-completed",
             correlation: correlation, level: result.Abnormal ? FailureLog.Level.Error : FailureLog.Level.Info,

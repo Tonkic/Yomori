@@ -57,7 +57,7 @@ public sealed partial class StatsPage
 
     private void RefreshTimelineFindings()
     {
-        if (!_active) return;
+        if (!_active || !VM.HasStatsTimeline) return;
         var analyze = TaskLogModel.ErrorsEnabled;
         var model = analyze ? TaskLogModel.Identity : string.Empty;
         var modeChanged = _modelFindingsEnabled != analyze || _analysisModel != model;
@@ -103,7 +103,11 @@ public sealed partial class StatsPage
                     return (snapshot, findings);
                 }, cancellation);
             }
-            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return; }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) {
+                if (FailureLog.HandledRouteTraceEnabled)
+                    FailureLog.Write("catch-route.normal.stats-page-log-analysi.read-findings-async.7d12a20b", handledRoute: true);
+                return;
+            }
             catch (Exception error)
             {
                 if (cancellation.IsCancellationRequested)
@@ -147,7 +151,10 @@ public sealed partial class StatsPage
             {
                 complete = await Task.Run(() => TaskLogArchiveReplay.ReplayAsync(archives, sources, runs, cancellation), cancellation);
             }
-            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) {
+                if (FailureLog.HandledRouteTraceEnabled)
+                    FailureLog.Write("catch-route.normal.stats-page-log-analysi.read-findings-async.b0e575e7", handledRoute: true);
+            }
             catch (Exception error) { FailureLog.Write("stats-page.replay-archives", error); }
             finally { if (!cancellation.IsCancellationRequested) _replayingArchives = false; }
             if (cancellation.IsCancellationRequested) return;
@@ -207,6 +214,7 @@ public sealed partial class StatsPage
         IReadOnlyList<RuntimeStatsRun> runs, IReadOnlyDictionary<string, List<RuntimeStatsScreenshots.Shot>> shots,
         CancellationToken cancellation)
     {
+        RuntimeRunIndex? runIndex = null;
         var events = new List<TimelineEvent>();
         foreach (var channel in archives.GroupBy(archive => archive.Channel, StringComparer.OrdinalIgnoreCase))
         {
@@ -228,7 +236,8 @@ public sealed partial class StatsPage
                     foreach (var finding in group.OrderBy(finding => finding.Offset).ThenBy(finding => finding.Index))
                     {
                         if (!seen.Add((finding.Time, finding.Task, finding.Error, occurrence++))) continue;
-                        var run = TaskLogArchiveReplay.FindRun(runs, archive.Channel, finding);
+                        runIndex ??= new RuntimeRunIndex(runs, archive.Day, cancellation);
+                        var run = runIndex.Find(archive.Channel, finding);
                         points.Add((archive, new RuntimeStatsScreenshots.Context(finding, run)));
                     }
                 }

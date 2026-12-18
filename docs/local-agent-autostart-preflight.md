@@ -4,4 +4,4 @@
 
 本机根目录的 `YomoriAgent_*` 查询保留三态。仅在原查询的退出码 1 无法解释、且不是已知拒绝访问时，使用 Windows Task Scheduler 的只读 `GetTask` 复核同一个任务；只把这一步的 `0x80070002` 视为已确认不存在。读到任务时仍用真实 XML 校验归属。无效 XML、访问拒绝、服务故障、超时均不证明任务缺失，不允许盲目覆盖。回退最长等待 5 秒，最多一个在途读取。不会为探测而注册、启动、删除任务或变更权限。
 
-开发验证：`dotnet run --project winui3/tests/ProcessHelperChecks -c Release` 验证混合代码页、异主已有任务、拒绝访问、服务异常、超时、坏 XML、非根目录。Windows 可选 `dotnet run --project winui3/tests/ProcessHelperChecks -c Release -- --task-scheduler-readonly` 只查询随机不存在的名称，不接触已有通道或任务。安装后的真实验收另需验证新通道的计划任务、正确代理上线和本机连接。控制端的配置写入异常和本机组映射警告不是本修复的范围。
+验证：Windows GitHub Actions 构建会运行 `ProcessHelperChecks`，覆盖混合代码页、异主已有任务、拒绝访问、服务异常、超时、坏 XML 和非根目录。也可在 Windows CI 中为该检查传入 `--task-scheduler-readonly`，只查询一个随机不存在的任务名，不接触已有通道或任务。安装后的真实验收需另行检查新通道的计划任务、正确代理上线和本机连接。配置保存错误和本机组映射警告不在本修复范围内。

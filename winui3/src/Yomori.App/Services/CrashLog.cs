@@ -38,6 +38,7 @@ public static class CrashLog
 {
     /// <summary>崩溃遥测钩子：由主程序注册；测试工程只链接本文件，不包含遥测服务。</summary>
     internal static Action<string, string?, string?>? CrashObserver { get; set; }
+    [ThreadStatic] private static bool _notifyingCrashObserver;
     // ───────────────────────────── 常量 / 状态 ─────────────────────────────
 
     private const string CrashFileName = "crash.log";
@@ -157,10 +158,22 @@ public static class CrashLog
 
     // ───────────────────────────── 托管路径（可以随便分配） ─────────────────────────────
 
+    internal static void NotifyManagedObserver(Exception? exc)
+    {
+        if (_notifyingCrashObserver || CrashObserver is not { } observer) return;
+        _notifyingCrashObserver = true;
+        try { observer("managed", exc?.GetType().Name, exc?.TargetSite?.Module.Name); }
+        catch (Exception error)
+        {
+            FailureLog.Write("crash-log.notify-observer", error, level: FailureLog.Level.Warning, localOnly: true);
+        }
+        finally { _notifyingCrashObserver = false; }
+    }
+
     /// <summary>写一条带完整异常栈的记录。</summary>
     public static void WriteManaged(string title, Exception? exc)
     {
-        try { CrashObserver?.Invoke("managed", exc?.GetType().Name, exc?.TargetSite?.Module.Name); } catch { }
+        NotifyManagedObserver(exc);
         try
         {
             var builder = new StringBuilder();
@@ -911,7 +924,10 @@ public static class CrashLog
             if (token is CleanExitToken or ActiveToken or StartupFailureToken) return token;
             FailureLog.Write("crash-log.invalid-exit-marker", level: FailureLog.Level.Warning);
         }
-        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) {
+            if (FailureLog.HandledRouteTraceEnabled)
+                FailureLog.Write("catch-route.normal.crash-log.read-exit-marker.8e1ee5a6", handledRoute: true);
+        }
         catch (Exception error)
         {
             FailureLog.Write("crash-log.read-exit-marker", error, level: FailureLog.Level.Warning);

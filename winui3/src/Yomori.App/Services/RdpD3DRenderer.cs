@@ -347,6 +347,8 @@ namespace Yomori.Services
             }
             catch (Exception ex)
             {
+                if (FailureLog.HandledRouteTraceEnabled)
+                    FailureLog.Write("catch-route.delegated.rdp-d3-drenderer.initialize-locked.96387925", handledRoute: true);
                 SetFailure(stage, ex.Message, error: ex);
                 return false;
             }
@@ -413,6 +415,8 @@ namespace Yomori.Services
                 }
                 catch (Exception ex)
                 {
+                    if (FailureLog.HandledRouteTraceEnabled)
+                        FailureLog.Write("catch-route.delegated.rdp-d3-drenderer.try-create-direct-p.8d2d2075", handledRoute: true);
                     ReportFailure(stage, error: ex);
                     error = ex.Message;
                     return false;
@@ -420,7 +424,7 @@ namespace Yomori.Services
             }
         }
 
-        internal unsafe bool TryPresentDirect(DirectBgraSpanConsumer? warmup, out string? error)
+        internal unsafe bool TryPresentDirect(DirectBgraSpanConsumer? warmup, out string? error, RdpPreviewStallTap? stall = null)
         {
             lock (_gate)
             {
@@ -428,6 +432,7 @@ namespace Yomori.Services
                 var presentation = _directPresentation;
                 if (presentation is null) return false;
                 var stage = "direct-take-ready-texture";
+                var queuedStall = false;
                 try
                 {
                     var texture = presentation.TakeReadyTexture();
@@ -440,6 +445,9 @@ namespace Yomori.Services
                         return false;
                     }
                     stage = "direct-present";
+                    if (stall is not null && _device is { } device && _context is { } context &&
+                        presentation.CaptureReadyOwnership() is { } ownsSlot)
+                        queuedStall = stall.QueueGpu(device, context, texture, PreviewStallDetector.NowMs(), ownsSlot);
                     presentation.PresentReadyTexture();
                     if (!_directSurfaceBound || _boundDirectSurfaceHandle != presentation.Handle)
                     {
@@ -455,13 +463,24 @@ namespace Yomori.Services
                         }
                         finally { Marshal.Release(native); }
                     }
+                    if (queuedStall)
+                    {
+                        stall!.CommitGpu();
+                        queuedStall = false;
+                    }
                     return true;
                 }
                 catch (Exception ex)
                 {
+                    if (FailureLog.HandledRouteTraceEnabled)
+                        FailureLog.Write("catch-route.delegated.rdp-d3-drenderer.try-present-direct.529a2166", handledRoute: true);
                     ReportFailure(stage, error: ex);
                     error = ex.Message;
                     return false;
+                }
+                finally
+                {
+                    if (queuedStall) stall!.DropGpu();
                 }
             }
         }
@@ -474,6 +493,8 @@ namespace Yomori.Services
                 try { SetPanelSwapChain(_swapChain?.NativePointer ?? IntPtr.Zero); }
                 catch (Exception ex)
                 {
+                    if (FailureLog.HandledRouteTraceEnabled)
+                        FailureLog.Write("catch-route.delegated.rdp-d3-drenderer.restore-rdp-surface.71d2de38", handledRoute: true);
                     ReportFailure("direct-restore-rdp-surface", error: ex);
                     throw;
                 }
@@ -648,6 +669,8 @@ namespace Yomori.Services
             }
             catch (Exception ex)
             {
+                if (FailureLog.HandledRouteTraceEnabled)
+                    FailureLog.Write("catch-route.delegated.rdp-d3-drenderer.try-create-shared-t.527a7511", handledRoute: true);
                 ReportFailure(stage, error: ex);
                 error = $"创建跨会话共享纹理异常：{ex.Message}";
                 return false;
@@ -717,7 +740,11 @@ namespace Yomori.Services
         {
             if (resource is null) return;
             try { resource.Dispose(); }
-            catch (Exception error) { ReportFailure(stage, error: error); }
+            catch (Exception error) {
+                if (FailureLog.HandledRouteTraceEnabled)
+                    FailureLog.Write("catch-route.delegated.rdp-d3-drenderer.dispose-resource.dcd69db8", handledRoute: true);
+                ReportFailure(stage, error: error);
+            }
         }
 
         /// <summary>
@@ -772,6 +799,8 @@ namespace Yomori.Services
             }
             catch (Exception ex)
             {
+                if (FailureLog.HandledRouteTraceEnabled)
+                    FailureLog.Write("catch-route.delegated.rdp-d3-drenderer.try-present-from-sh.f2926fd4", handledRoute: true);
                 SetFailure("shared-present", "TryPresentFromSharedTexture: " + ex.Message, error: ex);
                 return false;
             }
@@ -791,6 +820,8 @@ namespace Yomori.Services
                     try { return CaptureTextureBgraLocked(current, consumer); }
                     catch (Exception ex)
                     {
+                        if (FailureLog.HandledRouteTraceEnabled)
+                            FailureLog.Write("catch-route.delegated.rdp-d3-drenderer.try-capture-shared.9396652d", handledRoute: true);
                         SetFailure("direct-preview-readback", "CaptureTextureBgra: " + ex.Message, error: ex);
                         return false;
                     }
@@ -879,6 +910,8 @@ namespace Yomori.Services
                 }
                 catch (Exception ex)
                 {
+                    if (FailureLog.HandledRouteTraceEnabled)
+                        FailureLog.Write("catch-route.delegated.rdp-d3-drenderer.try-capture-shared.6bb0487a", handledRoute: true);
                     SetFailure("shared-preview-readback", "TryCaptureSharedTextureBgra: " + ex.Message, error: ex);
                     return false;
                 }
@@ -971,12 +1004,14 @@ namespace Yomori.Services
             }
         }
 
-        internal RdpDirtyPresentResult TryPresentDirty(RdpEmbeddedClient client, out uint width, out uint height, out uint stride, out long copyTicks, out long presentTicks)
+        internal RdpDirtyPresentResult TryPresentDirty(RdpEmbeddedClient client, out uint width, out uint height, out uint stride, out long copyTicks, out long presentTicks,
+            RdpPreviewStallTap? stall = null, long stallSource = 0)
         {
-            lock (_gate) return TryPresentDirtyLocked(client, out width, out height, out stride, out copyTicks, out presentTicks);
+            lock (_gate) return TryPresentDirtyLocked(client, out width, out height, out stride, out copyTicks, out presentTicks, stall, stallSource);
         }
 
-        private RdpDirtyPresentResult TryPresentDirtyLocked(RdpEmbeddedClient client, out uint width, out uint height, out uint stride, out long copyTicks, out long presentTicks)
+        private RdpDirtyPresentResult TryPresentDirtyLocked(RdpEmbeddedClient client, out uint width, out uint height, out uint stride, out long copyTicks, out long presentTicks,
+            RdpPreviewStallTap? stall, long stallSource)
         {
             width = height = stride = 0; copyTicks = presentTicks = 0;
             if (!_dirtyAttached || !Initialized || _backBuffer is null || _context is null)
@@ -987,6 +1022,7 @@ namespace Yomori.Services
             var start = System.Diagnostics.Stopwatch.GetTimestamp();
             var mapped = false;
             var stage = "dirty-create-staging";
+            var queuedStall = false;
             try
             {
                 EnsureStagingLocked();
@@ -1085,6 +1121,8 @@ namespace Yomori.Services
                 stage = "dirty-copy-back-buffer";
                 _context.CopyResource(_backBuffer, _frameTexture);
                 stage = "dirty-present";
+                if (stall is not null && stallSource != 0 && _device is { } device)
+                    queuedStall = stall.QueueGpu(device, _context, _frameTexture, stallSource);
                 var presentResult = _swapChain!.Present(0, 0);
                 if (presentResult.Failure)
                 {
@@ -1097,6 +1135,11 @@ namespace Yomori.Services
                 var ackOutcome = RdpEmbeddedClient.ClassifyDirtyAckResult(ackRc);
                 if (ackOutcome == RdpEmbeddedClient.RdpDirtyAckOutcome.Ok)
                 {
+                    if (queuedStall && presentResult.Code == 0)
+                    {
+                        stall!.CommitGpu();
+                        queuedStall = false;
+                    }
                     presentTicks = System.Diagnostics.Stopwatch.GetTimestamp() - start;
                     return RdpDirtyPresentResult.Presented;
                 }
@@ -1114,16 +1157,23 @@ namespace Yomori.Services
             }
             catch (Exception ex)
             {
+                if (FailureLog.HandledRouteTraceEnabled)
+                    FailureLog.Write("catch-route.delegated.rdp-d3-drenderer.try-present-dirty-l.a0cf74e2", handledRoute: true);
                 SetFailure(stage, "dirty D3D failure: " + ex.Message, error: ex);
                 _frameTextureValid = false;
                 return RdpDirtyPresentResult.FatalFailure;
             }
             finally
             {
+                if (queuedStall) stall!.DropGpu();
                 if (mapped)
                 {
                     try { _context.Unmap(_staging, 0); }
-                    catch (Exception ex) { ReportFailure("dirty-unmap-cleanup", error: ex); }
+                    catch (Exception ex) {
+                        if (FailureLog.HandledRouteTraceEnabled)
+                            FailureLog.Write("catch-route.delegated.rdp-d3-drenderer.try-present-dirty-l.359fbdd9", handledRoute: true);
+                        ReportFailure("dirty-unmap-cleanup", error: ex);
+                    }
                 }
             }
         }
@@ -1177,6 +1227,8 @@ namespace Yomori.Services
             }
             catch (Exception ex)
             {
+                if (FailureLog.HandledRouteTraceEnabled)
+                    FailureLog.Write("catch-route.delegated.rdp-d3-drenderer.resize-remote-locke.d2a9a8f3", handledRoute: true);
                 SetFailure(stage, "ResizeRemote: " + ex.Message, error: ex);
                 TryRecoverBackBuffer();
                 return false;
@@ -1187,7 +1239,11 @@ namespace Yomori.Services
         {
             if (_backBuffer is not null || _swapChain is null) return;
             try { _backBuffer = _swapChain.GetBuffer<ID3D11Texture2D>(0); }
-            catch (Exception ex) { ReportFailure("resize-reacquire-back-buffer", error: ex); }
+            catch (Exception ex) {
+                if (FailureLog.HandledRouteTraceEnabled)
+                    FailureLog.Write("catch-route.delegated.rdp-d3-drenderer.try-recover-back-bu.15cdb982", handledRoute: true);
+                ReportFailure("resize-reacquire-back-buffer", error: ex);
+            }
         }
 
         /// <summary>
@@ -1312,6 +1368,8 @@ namespace Yomori.Services
                 }
                 catch (Exception ex)
                 {
+                    if (FailureLog.HandledRouteTraceEnabled)
+                        FailureLog.Write("catch-route.delegated.rdp-d3-drenderer.try-present-from-cl.ab2b3118", handledRoute: true);
                     SetFailure(stage, ex.Message, error: ex);
                     presentTicks = System.Diagnostics.Stopwatch.GetTimestamp() - totalStart;
                     return RdpD3DPresentResult.FatalFailure;
@@ -1321,7 +1379,11 @@ namespace Yomori.Services
                     if (mapped)
                     {
                         try { _context.Unmap(_staging, 0); }
-                        catch (Exception ex) { ReportFailure("mapped-unmap-cleanup", error: ex); }
+                        catch (Exception ex) {
+                            if (FailureLog.HandledRouteTraceEnabled)
+                                FailureLog.Write("catch-route.delegated.rdp-d3-drenderer.try-present-from-cl.c6e968d8", handledRoute: true);
+                            ReportFailure("mapped-unmap-cleanup", error: ex);
+                        }
                     }
                 }
 
@@ -1415,6 +1477,8 @@ namespace Yomori.Services
                     try { _context.Unmap(_staging, 0); }
                     catch (Exception ex)
                     {
+                        if (FailureLog.HandledRouteTraceEnabled)
+                            FailureLog.Write("catch-route.delegated.rdp-d3-drenderer.present-locked.e27ee653", handledRoute: true);
                         unmapped = false;
                         SetFailure("upload-unmap-staging", ex.Message, error: ex);
                     }
@@ -1427,6 +1491,8 @@ namespace Yomori.Services
             }
             catch (Exception ex)
             {
+                if (FailureLog.HandledRouteTraceEnabled)
+                    FailureLog.Write("catch-route.delegated.rdp-d3-drenderer.present-locked.03996470", handledRoute: true);
                 SetFailure(stage, ex.Message, error: ex);
                 return false;
             }
@@ -1442,7 +1508,11 @@ namespace Yomori.Services
                 _directSurfaceBound = false;
                 _boundDirectSurfaceHandle = IntPtr.Zero;
                 try { SetPanelSwapChain(IntPtr.Zero); }
-                catch (Exception ex) { ReportFailure("dispose-unbind-swap-chain", error: ex); }
+                catch (Exception ex) {
+                    if (FailureLog.HandledRouteTraceEnabled)
+                        FailureLog.Write("catch-route.delegated.rdp-d3-drenderer.dispose.9a6d762a", handledRoute: true);
+                    ReportFailure("dispose-unbind-swap-chain", error: ex);
+                }
                 finally
                 {
                     _panelPtr = IntPtr.Zero;

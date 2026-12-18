@@ -116,8 +116,10 @@ public static class AgentAutoStartTask
         {
             normalized = Path.GetFullPath(configPath).Trim().ToLowerInvariant();
         }
-        catch
+        catch (Exception error)
         {
+            FailureLog.Write("agent-autostart.normalize-owner", error,
+                level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
             normalized = configPath.Trim().ToLowerInvariant();
         }
 
@@ -150,8 +152,10 @@ public static class AgentAutoStartTask
             var match = OwnerTagPattern.Match(description);
             return match.Success ? match.Groups[1].Value.ToLowerInvariant() : null;
         }
-        catch (System.Xml.XmlException)
+        catch (System.Xml.XmlException error)
         {
+            FailureLog.Write("agent-autostart.parse-owner-xml", error,
+                level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
             return null;
         }
     }
@@ -548,7 +552,11 @@ public static class AgentAutoStartTask
                 if (root?.Name == XName.Get("Task", TaskXmlNamespace))
                     return new(TaskXmlQueryStatus.Found, xml);
             }
-            catch (System.Xml.XmlException) { }
+            catch (System.Xml.XmlException error)
+            {
+                FailureLog.Write("agent-autostart.validate-task-xml", code: error.HResult,
+                    level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
+            }
         }
 
         return new(TaskXmlQueryStatus.Error, Error: "登录自启任务返回的 XML 无效");
@@ -593,6 +601,8 @@ public static class AgentAutoStartTask
         }
         catch (Exception error)
         {
+            FailureLog.Write("agent-autostart.read-task-service", code: error.HResult,
+                level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
             return new(TaskXmlQueryStatus.Error, Error: $"{error.GetType().Name} (0x{error.HResult:X8})");
         }
         finally
@@ -655,6 +665,8 @@ public static class AgentAutoStartTask
         }
         catch (System.Xml.XmlException error)
         {
+            if (FailureLog.HandledRouteTraceEnabled)
+                FailureLog.Write("catch-route.forwarded.agent-auto-start-task.read-logon-task.acd60878", handledRoute: true);
             return new(LogonTaskProblem.InvalidXml, null, error);
         }
 
