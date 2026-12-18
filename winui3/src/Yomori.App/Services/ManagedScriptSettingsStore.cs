@@ -38,6 +38,8 @@ internal static class ManagedScriptSettingsStore
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
+            FailureLog.Write("mcp.managed-settings.capture-failed", code: error.HResult,
+                level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
             return null;
         }
     }
@@ -67,12 +69,21 @@ internal static class ManagedScriptSettingsStore
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
+            FailureLog.Write("mcp.managed-settings.save-failed", code: error.HResult,
+                level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
             return false;
         }
         finally
         {
             if (prepared)
-                try { File.Delete(temp); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            {
+                try { File.Delete(temp); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    FailureLog.Write("mcp.managed-settings.cleanup-failed", code: error.HResult,
+                        level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
+                }
+            }
         }
     }
 }

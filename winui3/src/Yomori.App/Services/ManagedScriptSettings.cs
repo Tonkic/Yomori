@@ -75,6 +75,8 @@ internal static class ManagedScriptSettings
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
+            FailureLog.Write("mcp.managed-settings.entry-rejected", code: ex.HResult,
+                level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
             return false;
         }
     }
