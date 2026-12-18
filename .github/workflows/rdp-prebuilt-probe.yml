@@ -1,0 +1,38 @@
+name: Prebuilt RDP client probe (opt-in)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  win-x64-client-probe:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-dotnet@d4c94342e560b34958eacfc5d055d21461ed1c5d
+        with:
+          dotnet-version: '8.0.x'
+      - name: Consume locked public Release (no native compilation)
+        shell: pwsh
+        run: |
+          python -B winui3/tools/stage_prebuilt_rdp.py stage --work "$env:RUNNER_TEMP/prebuilt-rdp-locked"
+          if ($LASTEXITCODE -ne 0) { throw "Pinned runtime failed; no fallback" }
+      - name: Build Yomori's normal WinUI app against the prebuilt DLLs
+        shell: pwsh
+        run: |
+          dotnet build winui3/src/Yomori.App/Yomori.App.csproj -c Release -r win-x64 --self-contained false -p:Platform=x64 -o "$env:RUNNER_TEMP/yomori-prebuilt"
+          if ($LASTEXITCODE -ne 0) { throw "Yomori application build failed" }
+          python -B winui3/tools/stage_prebuilt_rdp.py verify-app --work "$env:RUNNER_TEMP/prebuilt-rdp-locked" --app "$env:RUNNER_TEMP/yomori-prebuilt"
+          if ($LASTEXITCODE -ne 0) { throw "Application DLL inventory differs from Release" }
+      - name: Exercise WinUI P/Invoke and H.264 on the released DLL
+        shell: pwsh
+        run: |
+          dotnet run --project winui3/tests/RdpPrebuiltProbe/RdpPrebuiltProbe.csproj -c Release -- "$env:RUNNER_TEMP/yomori-prebuilt"
+          if ($LASTEXITCODE -ne 0) { throw "Yomori P/Invoke resolved wrong modules or failed" }
+          python -B winui3/tests/h264_decode_probe.py --dll "$env:RUNNER_TEMP/yomori-prebuilt/freerdp3.dll"
+          if ($LASTEXITCODE -ne 0) { throw "H.264 software fixture failed" }
