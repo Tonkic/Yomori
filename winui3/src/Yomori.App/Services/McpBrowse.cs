@@ -13,7 +13,7 @@ internal static class McpBrowse
     internal sealed record ChannelRow(string Id, string Name, string State, bool AgentOnline, bool McpReady);
     internal sealed record TaskRow(int Index, string? ChannelId, string Name, bool Enabled, string Kind);
     internal sealed record Result(object? Data, string? Error);
-    private sealed record Page<T>(T[] Items, int Total, string? NextCursor);
+    internal sealed record Page<T>(T[] Items, int Total, string? NextCursor);
 
     internal static Result Channels(string? channelId, IReadOnlyList<ChannelRow> channels, IReadOnlyList<TaskRow> tasks,
         bool running, bool abnormal, bool control, int? limit, string? cursor)
@@ -46,7 +46,7 @@ internal static class McpBrowse
 
     private static Result InvalidPage() => new(null, "无效的分页大小，或游标已失效；请按当前范围从第一页重新读取。");
 
-    private static Page<T>? Slice<T>(IReadOnlyList<T> rows, string scope, int? limit, string? cursor, Func<T, object> identity)
+    internal static Page<T>? Slice<T>(IReadOnlyList<T> rows, string scope, int? limit, string? cursor, Func<T, object> identity)
     {
         var size = limit ?? DefaultLimit;
         if (size is < 1 or > MaxLimit || cursor?.Length > MaxCursorLength) return null;

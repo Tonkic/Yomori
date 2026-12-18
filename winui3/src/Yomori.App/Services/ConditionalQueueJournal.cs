@@ -26,6 +26,8 @@ internal sealed class ConditionalQueueJournal(string path)
     private sealed record Store(string Controller, Dictionary<string, QueueOperation> Operations);
     internal const string Contract = "conditional-queue-v1";
     internal const int MaxOperations = 2048;
+    internal const int GroupChannels = 2;
+    internal sealed record GroupMember(string OperationId, string Digest);
     internal static bool Token(string? value) => value is not null && Regex.IsMatch(value, @"\A[A-Za-z0-9_-]{1,128}\z");
     internal static string Digest(object value) => Convert.ToHexString(
         SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value))).ToLowerInvariant();
@@ -99,6 +101,30 @@ internal sealed class ConditionalQueueJournal(string path)
         s.Operations.Add(id, item);
         Save(s);
         return (item, accept);
+    });
+
+    // A group is reserved in one persisted write. Transport success is still proved separately for each channel.
+    internal (QueueOperation[]? Records, bool Dispatch) ReserveGroup(string controller, GroupMember[] members, string owner,
+        bool eligible) => WithStore<(QueueOperation[]?, bool)>(s =>
+    {
+        if (s.Controller != controller || members.Length != GroupChannels || members.Any(m => !Token(m.OperationId))
+            || members.Select(m => m.OperationId).Distinct(StringComparer.Ordinal).Count() != members.Length)
+            return (null, false);
+        var current = members.Select(m => s.Operations.GetValueOrDefault(m.OperationId)).ToArray();
+        if (current.Any(op => op is not null))
+        {
+            if (current.Where((op, index) => op is null || op.RequestDigest != members[index].Digest).Any())
+                return (null, false);
+            return (current.Select(op => op!).ToArray(), false);
+        }
+        if (s.Operations.Count > MaxOperations - members.Length) return (null, false);
+        var accept = eligible && !s.Operations.Values.Any(op => !op.Terminal);
+        var records = members.Select(m => new QueueOperation(controller, m.OperationId, m.Digest,
+            accept ? Guid.NewGuid().ToString("N") : null, accept ? "accepted" : "conflict", owner,
+            NeverDispatched: !accept)).ToArray();
+        foreach (var operation in records) s.Operations.Add(operation.OperationId, operation);
+        Save(s);
+        return (records, accept);
     });
 
     internal QueueOperation? Cancel(string controller, string id, string? expectedRun, string owner) =>

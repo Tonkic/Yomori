@@ -19,7 +19,15 @@
     <Compile Include="ScriptVersionChecks.cs" />
     <Compile Include="ScriptMcpChecks.cs" />
     <Compile Include="McpBrowseChecks.cs" />
+    <Compile Include="McpConfigurationChecks.cs" />
+    <Compile Include="McpConfigurationRpcChecks.cs" />
+    <Compile Include="McpChannelAgentRpcChecks.cs" />
+    <Compile Include="..\\..\\src\\Yomori.App\\Services\\YomoriMcpServer.ChannelAgent.cs" />
     <Compile Include="..\..\src\Yomori.App\Services\McpBrowse.cs" />
+    <Compile Include="..\..\src\Yomori.App\Services\McpConfiguration.cs" />
+    <Compile Include="..\..\src\Yomori.App\Services\McpConfiguration.Layout.cs" />
+    <Compile Include="..\..\src\Yomori.App\Services\McpSubtaskMaterial.cs" />
+    <Compile Include="..\..\src\Yomori.App\Services\YomoriMcpServer.Configuration.cs" />
     <Compile Include="..\..\src\Yomori.App\Services\ScriptSetup.cs" />
     <Compile Include="..\..\src\Yomori.App\Services\ScriptTransferGate.cs" />
     <Compile Include="..\..\src\Yomori.App\Services\ScriptPackageInstall.cs" />

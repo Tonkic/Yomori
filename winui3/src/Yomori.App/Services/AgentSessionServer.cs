@@ -649,6 +649,9 @@ public sealed partial class AgentSessionServer : IDisposable
 
     internal string? CurrentGeneration => _session is { IsFresh: true } session ? session.Generation : null;
 
+    internal int? CurrentWindowsSession(string? generation) =>
+        _session is { IsFresh: true, WindowsSession: > 0 } current && current.Generation == generation ? current.WindowsSession : null;
+
     internal bool IsCurrentGeneration(string? generation) =>
         generation is not null && _session is { IsFresh: true } session && session.Generation == generation;
 

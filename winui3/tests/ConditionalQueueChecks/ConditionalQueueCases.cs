@@ -17,6 +17,11 @@ internal static class ConditionalQueueCases
             "ambiguous and unknown channels must not dispatch");
         Check(new string?[] { null, "", "one", "two", "one" }.Where(id => ConditionalQueueScope.Includes("one", id))
             .SequenceEqual(new[] { "one", "one" }), "others and local tasks stay out of the frozen plan");
+        Check(ConditionalQueueScope.ValidGroup(["one", "two"]) && !ConditionalQueueScope.ValidGroup(["one", "ONE"]) &&
+            !ConditionalQueueScope.ValidGroup(["one", "two", "three"]), "groups use exactly two distinct scopes");
+        Check(ConditionalQueueScope.DistinctLiveSessions([10, 11]) && !ConditionalQueueScope.DistinctLiveSessions([10, 10])
+            && !ConditionalQueueScope.DistinctLiveSessions([10, null]) && !ConditionalQueueScope.DistinctLiveSessions([10, 0]),
+            "group prerequisites are two independently proven sessions");
         var wire = ConditionalQueueScope.WireValue(new { executable = true, blocker = (string?)null, run_id = (string?)null });
         var omitNull = new System.Text.Json.JsonSerializerOptions {
             DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
@@ -87,6 +92,33 @@ internal static class ConditionalQueueCases
             Check(store.Set(controller, "prewrite", "owner", r => ConditionalQueueJournal.RecordNoWrite(r, "prewrite-cmd"))
                 && restarted.Read(controller, "prewrite") is { Status: "failed", NeverDispatched: true }
                 && !restarted.IsPending(), "deterministic no-write releases only this operation");
+            ConditionalQueueJournal.GroupMember[] overlap =
+                [new("prewrite", "approved"), new("overlap-never-created", "second")];
+            Check(store.ReserveGroup(controller, overlap, "owner", true) == (null, false)
+                && store.Read(controller, "overlap-never-created") is null, "overlapping operation does not partly reserve");
+            ConditionalQueueJournal.GroupMember[] pair = [new("group-a", "group-digest-a"), new("group-b", "group-digest-b")];
+            var (group, mayDispatch) = store.ReserveGroup(controller, pair, "owner", true);
+            Check(mayDispatch && group is [{ RunId: not null }, { RunId: not null }] && group[0].RunId != group[1].RunId,
+                "two independent run IDs are reserved in one write");
+            var a = group![0];
+            var b = group[1];
+            var (replayed, repeatDispatch) = restarted.ReserveGroup(controller, pair, "restarted", true);
+            Check(!repeatDispatch && replayed?.SequenceEqual(group) == true, "same group retry must not launch again");
+            Check(store.ReserveGroup(controller, [pair[0], pair[1] with { Digest = "changed" }], "owner", true) ==
+                (null, false), "changed group retry must not launch again");
+            Check(store.Set(controller, a.OperationId, "owner", op => op with { CommandId = "cmd-a" })
+                && store.Set(controller, b.OperationId, "owner", op => op with { CommandId = "cmd-b" }), "bind each command");
+            Check(store.Cancel(controller, a.OperationId, b.RunId, "owner") is null, "the sibling run cannot cancel this command");
+            Check(store.Cancel(controller, a.OperationId, a.RunId, "owner") is { Terminal: false }
+                && store.Set(controller, a.OperationId, "owner", op => op with { Status = "cancelled" }), "complete only run A");
+            Check(restarted.IsPending() && restarted.Read(controller, b.OperationId) is { Terminal: false, CommandId: "cmd-b" },
+                "run B retains own command and pending guard");
+            Check(store.Set(controller, b.OperationId, "owner", op => op with { Status = "completed" })
+                && !restarted.IsPending(), "release guard only after both terminal");
+            var (failedBoth, badDispatch) = store.ReserveGroup(controller,
+                [new("stale-a", "stale-a"), new("stale-b", "stale-b")], "owner", false);
+            Check(!badDispatch && failedBoth?.All(op => op.Terminal && op.NeverDispatched) == true,
+                "cannot reserve or dispatch just one valid channel in a stale group");
             Console.WriteLine("Conditional queue journal checks passed.");
         }
         finally

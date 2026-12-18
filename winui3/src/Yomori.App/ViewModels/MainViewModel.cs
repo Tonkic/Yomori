@@ -1492,7 +1492,7 @@ public sealed partial class MainViewModel : ObservableObject
         return null;
     }
 
-    internal bool TrySaveSubtasks(TaskConfig parent, List<SubtaskConfig> subtasks, string? correlation = null)
+    internal bool TrySaveSubtasks(TaskConfig parent, List<SubtaskConfig> subtasks, string? correlation = null, bool fromMcp = false)
     {
         correlation ??= Guid.NewGuid().ToString("N")[..12];
         var rejected = IsRunning ? "running" : parent.IsFinishTask ? "finish-task" :
@@ -1504,6 +1504,8 @@ public sealed partial class MainViewModel : ObservableObject
             return false;
         }
         var previous = parent.Subtasks;
+        if (fromMcp)
+            return SaveMcpConfiguration(() => parent.Subtasks = subtasks, () => parent.Subtasks = previous, tasksChanged: true);
         return TrySaveEdit("task-edit.subtasks", correlation, () => parent.Subtasks = subtasks, () => parent.Subtasks = previous);
     }
 
@@ -1531,7 +1533,7 @@ public sealed partial class MainViewModel : ObservableObject
         });
     }
 
-    internal bool TrySaveEdit(string operation, string correlation, Action apply, Action rollback)
+    internal bool TrySaveEdit(string operation, string correlation, Action apply, Action rollback, bool syncStartup = true)
     {
         if (_applyingConfig)
         {
@@ -1543,7 +1545,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             SetValues(apply);
             stage = "save";
-            if (SaveConfigNow(announce: false, correlation: correlation))
+            if (SaveConfigNow(announce: false, correlation: correlation, syncStartup: syncStartup))
             {
                 _autoSaver.Clear();
                 return true;
@@ -1574,7 +1576,7 @@ public sealed partial class MainViewModel : ObservableObject
     /// 同步保存配置。保存期间抑制由重编序号、归一化和刷新绑定发出的自动保存通知。
     /// <paramref name="announce"/> 为 false 时仅在失败时提示用户。
     /// </summary>
-    private bool SaveConfigNow(bool announce, string? correlation = null)
+    private bool SaveConfigNow(bool announce, string? correlation = null, bool syncStartup = true)
     {
         if (_applyingConfig)
         {
@@ -1593,8 +1595,11 @@ public sealed partial class MainViewModel : ObservableObject
             var ordersChanged = !OrdersMatch(before);
 
             Config.Tasks = new List<TaskConfig>(Tasks);
-            stage = "config.sync-startup";
-            WindowsStartupService.Apply(Config.WindowsStartup, id);
+            if (syncStartup)
+            {
+                stage = "config.sync-startup";
+                WindowsStartupService.Apply(Config.WindowsStartup, id);
+            }
 
             stage = "config.save-attempt";
             _configManager.Save(Config, id);
@@ -2766,6 +2771,8 @@ public sealed partial class MainViewModel : ObservableObject
     {
         var run = ActiveRunForScope(id);
         if (run is null || run.StopBeforeCommand || run.StopPending) return;
+        // The current conditional protocol binds start/stop/terminal, not legacy pause.
+        if (_boundQueues is not null) return;
         var paused = !run.PausedByController;
         if (!run.IsRemote && _runner is not null)
         {
@@ -2794,6 +2801,25 @@ public sealed partial class MainViewModel : ObservableObject
     private void RequestScopeStop(RdpChannelSession run)
     {
         if (run.CompletionReported) return;
+        if (_boundQueues is not null)
+        {
+            if (BoundQueueFor(run) is not { } bound || !ReferenceEquals(run.Gateway, bound.Gateway)) return;
+            if (bound.CommandId is { } command)
+            {
+                if (!bound.Gateway.Server.SendConditionalStop(bound.Generation, command))
+                {
+                    AppendChannelLog(run, "[MCP] 无法向原任务发送停止；未决保护保持。");
+                    return;
+                }
+            }
+            else if (!run.HasCommand)
+                run.StopBeforeCommand = true;
+            else
+                return;
+            _runStoppedOrError = true;
+            // Do not activate the legacy retry/stop writer for a generation-bound run.
+            return;
+        }
         if (!run.IsRemote)
         {
             if (run.StopBeforeCommand) return;
@@ -2862,7 +2888,7 @@ public sealed partial class MainViewModel : ObservableObject
             channel.AgentPort, channel.BridgePath, isSettings && configured is null);
     }
 
-    private async Task<bool> EnsureChannelAgentsAsync(IEnumerable<RdpChannel> channels)
+    private async Task<bool> EnsureChannelAgentsAsync(IEnumerable<RdpChannel> channels, bool allowInteractiveRepair = true)
     {
         var selected = channels.ToArray();
         if (selected.Length == 0) return true;
@@ -2895,6 +2921,10 @@ public sealed partial class MainViewModel : ObservableObject
                     });
                     return sameTargets;
                 }
+
+                // MCP calls must never open the repair dialog or start a machine-wide repair.
+                // The client can inspect the exact scope via yomori_channel_agent first.
+                if (!allowInteractiveRepair) return false;
 
                 var localGaps = gaps.Any(check => check.IsLocal);
                 var body = string.Join("\n", gaps.Select(check =>
@@ -3010,7 +3040,7 @@ public sealed partial class MainViewModel : ObservableObject
                 $"本轮启动 {plan.ToLaunch.Count} 条会话通道并行执行：" +
                 string.Join("、", plan.ToLaunch.Select(p => p.Channel.DisplayName)) + "。");
 
-            _ = RunChannelsAsync(plan.ToLaunch, prevalidated: _boundQueue is not null);
+            _ = RunChannelsAsync(plan.ToLaunch, prevalidated: _boundQueues is not null);
         }
 
         RaisePanelChanged();
@@ -3168,7 +3198,7 @@ public sealed partial class MainViewModel : ObservableObject
         var jobs = new List<Task>();
         var localChannels = 0;
 
-        var conditional = _boundQueue is not null;
+        var conditional = _boundQueues is not null;
         Interlocked.Increment(ref _channelRunDepth);
         try
         {
@@ -3348,18 +3378,24 @@ public sealed partial class MainViewModel : ObservableObject
 
         // 停止时先作废尚未提交的切回请求：用户要的是「停下」，不是把桌面再抢一次。
         _controllerSessionReturn.CancelPending();
-        if (_boundQueue is { } active)
+        if (_boundQueues is { } activeRuns)
         {
-            if (active.CommandId is { } command)
+            foreach (var active in activeRuns.Values)
             {
-                if (!active.Gateway.Server.SendConditionalStop(active.Generation, command))
-                    AppendLog("[MCP] 无法向原任务发送停止；请检查副会话，未决保护保持。");
-                else
-                    _runStoppedOrError = true;
-                // Do not route the same request through legacy unbound stop.
-                RaisePanelChanged();
-                return;
+                if (active.CommandId is { } command)
+                {
+                    if (!active.Gateway.Server.SendConditionalStop(active.Generation, command))
+                        AppendLog("[MCP] 无法向原任务发送停止；请检查副会话，未决保护保持。");
+                    else
+                        _runStoppedOrError = true;
+                }
+                else if (ActiveRunForScope(active.ChannelId) is { CommandId: null } session &&
+                    ReferenceEquals(session.Gateway, active.Gateway))
+                    RequestScopeStop(session);
             }
+            // Never replace a failed bound stop with an unbound dispatch.
+            RaisePanelChanged();
+            return;
         }
         foreach (var run in _sessions.ToList()) RequestScopeStop(run);
         RaisePanelChanged();
@@ -5893,7 +5929,8 @@ public sealed partial class MainViewModel : ObservableObject
                 string.Equals(candidate.Id, channelId, StringComparison.OrdinalIgnoreCase));
         });
         if (channel is null) return (false, $"找不到通道「{channelId}」");
-        if (!await EnsureChannelAgentsAsync(new[] { channel })) return (false, "通道代理检查未通过或已取消。");
+        if (!await EnsureChannelAgentsAsync(new[] { channel }, allowInteractiveRepair: false))
+            return (false, "MCP_AGENT_NOT_READY：请先调用 yomori_channel_agent(check)。");
 
         (bool Started, string Error) result = (false, "目标通道已改变或正在处理其他操作。");
         await RunOnUiThreadAsync(() =>
@@ -8396,8 +8433,15 @@ public sealed partial class MainViewModel : ObservableObject
 
     private async Task RunChannelCoreAsync(RdpChannelSession session, IReadOnlyList<TaskConfig> tasks, string commandId)
     {
-        var bound = _boundQueue;
-        var conditional = bound is not null;
+        var group = _boundQueues;
+        var bound = BoundQueueFor(session);
+        var conditional = group is not null;
+        if (conditional && bound is null)
+        {
+            FailureLog.Write("dispatch.conditional-channel-not-in-scope", correlation: commandId);
+            await FinishStartupOnUiAsync(session, "通道不在受控计划范围", commandId);
+            return;
+        }
         var channel = session.Channel!;
         var gateway = session.Gateway;
         var tag = session.DisplayName;
@@ -8596,7 +8640,7 @@ public sealed partial class MainViewModel : ObservableObject
         var trackingCommand = false;
         try
         {
-            if (!_runBatch.IsPending(session) || !ReferenceEquals(bound, _boundQueue)
+            if (!_runBatch.IsPending(session) || !ReferenceEquals(group, _boundQueues) || !ReferenceEquals(bound, BoundQueueFor(session))
                 || !BindConditionalCommand(session, command, tasks))
             {
                 FailureLog.Write("dispatch.conditional-scope-unavailable", correlation: commandId);
@@ -8637,7 +8681,7 @@ public sealed partial class MainViewModel : ObservableObject
                 return;
             }
 
-            NoteConditionalSend(command.Id);
+            NoteConditionalSend(bound, command.Id);
             // 等代理回 ack：被明确拒收（上一轮还没跑完）就不能把界面切到"运行中"。
             if (!conditional && !await ConfirmCommandAcceptedAsync(gateway, tag, command.Id))
             {
@@ -9378,7 +9422,7 @@ public sealed partial class MainViewModel : ObservableObject
     {
         if (!_runBatch.IsPending(session)) return;
 
-        if (!UpdateConditionalReceipt(session.CommandId, tick)) return;
+        if (!UpdateConditionalReceipt(session, session.CommandId, tick)) return;
         var commandId = session.CommandId ?? _runBatch.Id;
         var stopped = session.StopRequested || tick.Status?.Phase == "stopped";
         var abnormal = tick.Abnormal && !stopped;
@@ -9437,7 +9481,7 @@ public sealed partial class MainViewModel : ObservableObject
         });
 
         var finishMode = SessionFinishModes.Keep;
-        if (_boundQueue is null)
+        if (_boundQueues is null)
             RunCompletionStep("dispatch.resolve-session-finish", commandId, () => finishMode = TaskTypeResolver.ResolveSessionFinish(
             TaskScopePlanner.TasksForScope(Tasks, session.ChannelId).Where(t => t.Enabled)));
         RunCompletionStep("dispatch.log-channel-completion", commandId, () =>
@@ -9546,7 +9590,7 @@ public sealed partial class MainViewModel : ObservableObject
         if (!batch.TryFinalize()) return;
 
         _runEndedAt = DateTimeOffset.Now;
-        var conditional = _boundQueue is not null;
+        var conditional = _boundQueues is not null;
         if (conditional) RunCompletionStep("run.finish-conditional", batch.Id, EndConditionalBatch);
         var mayExit = !conditional && Config.AutoExitAfterDone && !_runStoppedOrError;
         RunCompletionStep("run.stop-polling", batch.Id, StopRdpPolling);

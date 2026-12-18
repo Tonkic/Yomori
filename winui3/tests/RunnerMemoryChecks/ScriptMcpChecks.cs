@@ -8,11 +8,13 @@ namespace Yomori.Services;
 public sealed partial class YomoriMcpServer
 {
     private readonly string PackageRoot = Directory.CreateTempSubdirectory("yomori-script-check-").FullName;
+    private string McpMaterialRoot => Path.Combine(PackageRoot, "gui_profiles");
     private readonly object _lifecycleGate = new();
     private readonly CancellationTokenSource _listenerCts = new();
     private readonly TestVm _vm = new();
     private static void _log(string text) => Console.WriteLine(text);
     private static object Ok(object data) => new { structuredContent = data };
+    private static object Err(string message) => new { isError = true, content = new[] { new { type = "text", text = message } } };
     private static Task<T> OnUiAsync<T>(Func<T> fn) => Task.FromResult(fn());
     private sealed class TestVm
     {
@@ -21,10 +23,41 @@ public sealed partial class YomoriMcpServer
         internal List<TaskConfig> Tasks => Config.Tasks;
         internal bool CanEditScripts = true;
         internal bool SaveOk = true;
+        internal bool CanEditMcpConfiguration => CanEditScripts && !ScriptTransferGate.BlocksStart;
+        internal ConfigManager? ConfigStore;
+        internal int RefreshDisplayCalls;
+        internal int RefreshAppearanceCalls;
+        internal void RefreshMcpDisplayPreferences(bool clientModeChanged) => RefreshDisplayCalls++;
+        internal void RefreshMcpAppearance() => RefreshAppearanceCalls++;
+        internal bool TrySaveSubtasks(TaskConfig parent, List<SubtaskConfig> draft, bool fromMcp)
+        {
+            if (!fromMcp || parent.IsFinishTask || !Tasks.Contains(parent)) return false;
+            var before = parent.Subtasks;
+            return SaveMcpConfiguration(() => parent.Subtasks = draft, () => parent.Subtasks = before, tasksChanged: true);
+        }
+        internal bool SaveMcpConfiguration(Action apply, Action rollback, bool channelsChanged = false, bool tasksChanged = false)
+        {
+            var orders = Tasks.Select(t => (t, t.Order)).ToArray();
+            apply();
+            TaskScopePlanner.NormalizeOrdersByChannel(Tasks, Config.Rdp.Channels);
+            if (SaveOk)
+            {
+                ConfigStore?.Save(Config, "fixture");
+                return true;
+            }
+            rollback();
+            foreach (var (task, order) in orders) task.Order = order;
+            return false;
+        }
         internal Func<bool> Undo = () => false;
         internal bool SaveScriptEdit(TaskConfig? current, TaskConfig draft, string diagnosticId) => ScriptSetup.SaveEdit(
             Tasks, Config.Rdp.Channels, current, draft, () => SaveOk, out Undo);
     }
+    private readonly HashSet<string> _syntheticOnline = new(StringComparer.Ordinal);
+    private sealed record SyntheticRuntime(string State, bool AgentOnline, bool McpReady = false);
+    private SyntheticRuntime BuildRuntime(RdpChannel channel, string mode, bool createAgent = true) => _syntheticOnline.Contains(channel.Id)
+        ? new("Connected", true) : new("Disconnected", false);
+    private IEnumerable<SyntheticRuntime> ListRuntimesUnsafe() => _vm.Config.Rdp.Channels.Select(c => BuildRuntime(c, _vm.RdpSettings.ClientMode));
     private static void Check(bool ok, string why)
     {
         if (!ok) throw new InvalidOperationException(why);

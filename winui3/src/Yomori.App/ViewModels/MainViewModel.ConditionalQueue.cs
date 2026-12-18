@@ -21,16 +21,19 @@ public sealed partial class MainViewModel
 
     private readonly string _conditionalOwner = Guid.NewGuid().ToString("N");
     private ConditionalQueueJournal? _conditionalJournal;
-    private BoundQueue? _boundQueue;
+    private IReadOnlyDictionary<string, BoundQueue>? _boundQueues;
+    private BoundQueue? BoundQueueFor(RdpChannelSession session) => _boundQueues?.GetValueOrDefault(session.ChannelId);
     private ConditionalQueueJournal QueueJournal => _conditionalJournal ??= new(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Yomori",
         "ConditionalQueue", ConditionalQueueJournal.Digest(AppPaths.ConfigPath.ToUpperInvariant()), "receipts.json"));
 
     private bool BlocksManualQueueStart()
     {
-        try { return _boundQueue is not null || QueueJournal.IsPending(); }
+        try { return _boundQueues is not null || QueueJournal.IsPending(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
+            FailureLog.Write("mcp.conditional-queue.pending-check", code: ex.HResult,
+                level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
             return true;
         }
     }
@@ -45,7 +48,9 @@ public sealed partial class MainViewModel
         var scopedTasks = positions.Select(x => x.t).ToArray();
         if (scopeChannel is not null)
             channels = channels.Where(c => validScope && ConditionalQueueScope.Includes(scopeChannel, c.Id)).ToArray();
-        var rows = positions.Where(x => x.t.Enabled && x.t.IsScriptTask)
+        var scopedRows = positions.Where(x => x.t.Enabled && x.t.IsScriptTask);
+        if (scopeChannel is not null) scopedRows = scopedRows.OrderBy(x => x.t.Order).ThenBy(x => x.index);
+        var rows = scopedRows
             .Select(x =>
             {
                 var binding = x.t.Clone();
@@ -148,23 +153,79 @@ public sealed partial class MainViewModel
 
     internal object? ConditionalStart(QueueRequest request)
     {
-        if (!ConditionalQueueJournal.Token(request.operation_id) || !ConditionalQueueJournal.Token(request.controller_id)
-            || request.contract != ConditionalQueueJournal.Contract || request.tasks is not { Length: >= 1 and <= 128 }
-            || request.tasks.Any(t => t is null) || request.revision is not { Length: 64 }
-            || request.finish_digest is not { Length: 64 }) return null;
+        if (!ValidQueueRequest(request)) return null;
         var snap = BuildConditionalPlan(request.scope_channel);
-        var targets = snap.Rows.Select(r => new QueueTarget(r.task_id, r.channel_id, r.binding_digest));
-        var eligible = snap.Frozen is not null && _boundQueue is null && request.revision == snap.Revision
-            && request.finish_digest == snap.Finish && request.tasks.SequenceEqual(targets);
+        var eligible = _boundQueues is null && MatchesPlan(request, snap);
         var (op, run) = QueueJournal.Reserve(request.controller_id, request.operation_id,
             ConditionalQueueJournal.Digest(request), _conditionalOwner, eligible);
         if (!run || op is null) return op?.Public(_conditionalOwner);
         var plan = snap.Frozen!;
-        _boundQueue = new(op, snap.Gateway!, plan.ToLaunch[0].Channel.Id, snap.Generation!);
+        var id = plan.ToLaunch[0].Channel.Id;
+        _boundQueues = new Dictionary<string, BoundQueue>(StringComparer.Ordinal)
+            { [id] = new(op, snap.Gateway!, id, snap.Generation!) };
         // The same UI callback owns compare, durable reservation and frozen dispatch.
         // No interactive repair, reconnect, or preflight dialogs in this restricted entry point.
         StartCore(plan);
         return QueueJournal.Read(op.Controller, op.OperationId)?.Public(_conditionalOwner);
+    }
+
+    private static bool ValidQueueRequest(QueueRequest request) => ConditionalQueueJournal.Token(request.operation_id)
+        && ConditionalQueueJournal.Token(request.controller_id) && request.contract == ConditionalQueueJournal.Contract
+        && request.tasks is { Length: >= 1 and <= 128 } && !request.tasks.Any(t => t is null)
+        && request.revision is { Length: 64 } && request.finish_digest is { Length: 64 };
+
+    private static bool MatchesPlan(QueueRequest request, QueuePlan snap) => snap.Frozen is not null
+        && request.revision == snap.Revision && request.finish_digest == snap.Finish
+        && request.tasks.SequenceEqual(snap.Rows.Select(r => new QueueTarget(r.task_id, r.channel_id, r.binding_digest)));
+
+    private static bool DistinctLiveSessions(QueuePlan[] plans)
+        => ConditionalQueueScope.DistinctLiveSessions(plans.Select(p => p.Gateway?.Server.CurrentWindowsSession(p.Generation)).ToArray());
+
+    internal object? ConditionalGroupSnapshot(string?[] ids)
+    {
+        if (!ConditionalQueueScope.ValidGroup(ids)) return null;
+        var controller = QueueJournal.Controller();
+        var blocked = BlocksManualQueueStart();
+        var plans = ids.Select(BuildConditionalPlan).ToArray();
+        var groupBlocked = plans.All(p => p.Frozen is not null) && !DistinctLiveSessions(plans);
+        var rows = ids.Select((id, i) =>
+        {
+            var snap = plans[i];
+            return new { scope_channel = id, revision = snap.Revision, finish_digest = snap.Finish, tasks = snap.Rows,
+                executable = snap.Frozen is not null && !blocked && !groupBlocked,
+                blocker = snap.Blocker ?? (blocked ? "unresolved_operation" : groupBlocked ? "group_session_not_distinct" : null) };
+        }).ToArray();
+        return new { controller_id = controller, contract = ConditionalQueueJournal.Contract, finish_policy = "keep",
+            max_channels = ConditionalQueueJournal.GroupChannels, executable = rows.All(row => row.executable), channels = rows };
+    }
+
+    internal object? ConditionalGroupStart(QueueRequest[] requests)
+    {
+        if (requests.Length != ConditionalQueueJournal.GroupChannels || requests.Any(r => r is null || !ValidQueueRequest(r))
+            || !ConditionalQueueScope.ValidGroup(requests.Select(r => r.scope_channel).ToArray())
+            || requests.Select(r => r.controller_id).Distinct(StringComparer.Ordinal).Count() != 1
+            || requests.Select(r => r.operation_id).Distinct(StringComparer.Ordinal).Count() != requests.Length)
+            return null;
+        var drafts = requests.Select(r => BuildConditionalPlan(r.scope_channel)).ToArray();
+        var groupSignature = ConditionalQueueJournal.Digest(new { group = requests });
+        var members = requests.Select(r => new ConditionalQueueJournal.GroupMember(r.operation_id,
+            ConditionalQueueJournal.Digest(new { groupSignature, operation = r.operation_id }))).ToArray();
+        var controller = requests[0].controller_id;
+        var eligible = _boundQueues is null &&
+            requests.Zip(drafts, (r, draft) => MatchesPlan(r, draft)).All(ok => ok) &&
+            DistinctLiveSessions(drafts);
+        var (records, dispatch) = QueueJournal.ReserveGroup(controller, members, _conditionalOwner, eligible);
+        if (records is null) return null;
+        if (dispatch)
+        {
+            var launch = drafts.Select(d => d.Frozen!.ToLaunch[0]).ToArray();
+            _boundQueues = drafts.Select((draft, i) => new BoundQueue(records[i], draft.Gateway!,
+                launch[i].Channel.Id, draft.Generation!)).ToDictionary(run => run.ChannelId, StringComparer.Ordinal);
+            StartCore(new ExecutionPlan([], launch, []));
+        }
+        return new { controller_id = controller, max_channels = ConditionalQueueJournal.GroupChannels,
+            channels = requests.Select((r, i) => new { scope_channel = r.scope_channel,
+                receipt = (QueueJournal.Read(controller, r.operation_id) ?? records[i]).Public(_conditionalOwner) }).ToArray() };
     }
 
     internal object? ConditionalReceipt(string controller, string operationId, string? expectedRun)
@@ -178,7 +239,8 @@ public sealed partial class MainViewModel
     {
         var receipt = QueueJournal.Cancel(controller, operationId, run, _conditionalOwner);
         if (receipt is null) return null;
-        if (_boundQueue is { } active && active.Operation.OperationId == operationId && active.Operation.Controller == controller)
+        var active = _boundQueues?.Values.SingleOrDefault(r => r.Operation.OperationId == operationId && r.Operation.Controller == controller);
+        if (active is not null)
         {
             if (active.CommandId is { } command && !receipt.Terminal)
             {
@@ -190,7 +252,7 @@ public sealed partial class MainViewModel
                 RaisePanelChanged();
             }
             else if (active.CommandId is null && receipt.Terminal &&
-                ActiveRunForScope(active.ChannelId) is { } session && ReferenceEquals(session.Gateway, active.Gateway))
+                ActiveRunForScope(active.ChannelId) is { CommandId: null } session && ReferenceEquals(session.Gateway, active.Gateway))
             {
                 RequestScopeStop(session);
                 RaisePanelChanged();
@@ -201,7 +263,8 @@ public sealed partial class MainViewModel
 
     private bool BindConditionalCommand(RdpChannelSession session, RdpCommand command, IReadOnlyList<TaskConfig> approvedTasks)
     {
-        if (_boundQueue is not { } run) return true;
+        if (_boundQueues is null) return true;
+        if (BoundQueueFor(session) is not { } run) return false;
         if (run.ChannelId != session.ChannelId || !ReferenceEquals(run.Gateway, session.Gateway)
             || !run.Gateway.Server.IsCurrentGeneration(run.Generation)
             || !SupportsApprovedTasks(run.Gateway, approvedTasks) || session.StopBeforeCommand) return false;
@@ -214,6 +277,8 @@ public sealed partial class MainViewModel
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
+            FailureLog.Write("mcp.conditional-queue.bind-command", code: ex.HResult,
+                level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
             return false;
         }
     }
@@ -227,13 +292,15 @@ public sealed partial class MainViewModel
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
+            FailureLog.Write("mcp.conditional-queue.no-write", code: ex.HResult,
+                level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
             AppendLog("[MCP] 未派发回执无法持久化；保留未决保护。");
         }
     }
 
-    private void NoteConditionalSend(string commandId)
+    private void NoteConditionalSend(BoundQueue? run, string commandId)
     {
-        if (_boundQueue is not { } run || run.CommandId != commandId) return;
+        if (run is null || run.CommandId != commandId) return;
         try
         {
             QueueJournal.Set(run.Operation.Controller, run.Operation.OperationId, _conditionalOwner,
@@ -241,13 +308,15 @@ public sealed partial class MainViewModel
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
+            FailureLog.Write("mcp.conditional-queue.send", code: ex.HResult,
+                level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
             AppendLog("[MCP] 已尝试下发；无法落盘发送确认，未决操作不会重发。");
         }
     }
 
     private bool ObserveConditionalAck(RdpChannelSession session, string commandId)
     {
-        if (_boundQueue is not { } run || run.CommandId != commandId
+        if (BoundQueueFor(session) is not { } run || run.CommandId != commandId
             || !ReferenceEquals(run.Gateway, session.Gateway)) return false;
         var ack = run.Gateway.Server.ReadConditionalAck(run.Generation, commandId);
         if (ack is null) return false;
@@ -258,14 +327,17 @@ public sealed partial class MainViewModel
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
+            FailureLog.Write("mcp.conditional-queue.ack", code: ex.HResult,
+                level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
             AppendLog("[MCP] 未能持久化代理回执；未决操作不自动重发。");
         }
         return !ack.Ok;
     }
 
-    private bool UpdateConditionalReceipt(string? commandId, RdpChannelTick tick)
+    private bool UpdateConditionalReceipt(RdpChannelSession session, string? commandId, RdpChannelTick tick)
     {
-        if (_boundQueue is not { } run) return true;
+        if (_boundQueues is null) return true;
+        if (BoundQueueFor(session) is not { } run || !ReferenceEquals(session.Gateway, run.Gateway)) return false;
         var status = tick.Status;
         if (run.CommandId is null || commandId != run.CommandId || status?.CommandId != run.CommandId
             || status.SourceGeneration != run.Generation
@@ -280,6 +352,8 @@ public sealed partial class MainViewModel
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
+            FailureLog.Write("mcp.conditional-queue.terminal", code: ex.HResult,
+                level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
             AppendLog("[MCP] 回执持久化失败；保留运行保护并等待有效回执。");
             return false;
         }
@@ -287,17 +361,25 @@ public sealed partial class MainViewModel
 
     private void EndConditionalBatch()
     {
-        if (_boundQueue is not { } run) return;
+        if (_boundQueues is not { } runs) return;
         try
         {
-            if (run.CommandId is null)
-                QueueJournal.Set(run.Operation.Controller, run.Operation.OperationId, _conditionalOwner,
-                    row => row with { Status = _runAbortRequested ? "cancelled" : "failed", NeverDispatched = true });
+            foreach (var run in runs.Values)
+            {
+                try
+                {
+                    if (run.CommandId is null)
+                        QueueJournal.Set(run.Operation.Controller, run.Operation.OperationId, _conditionalOwner,
+                            row => row with { Status = _runAbortRequested ? "cancelled" : "failed", NeverDispatched = true });
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+                {
+                    FailureLog.Write("mcp.conditional-queue.end", code: ex.HResult,
+                        level: FailureLog.Level.Warning, localOnly: true, coalesce: true);
+                    AppendLog("[MCP] 未能持久化任务状态；未决操作不会自动重发。");
+                }
+            }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-        {
-            AppendLog("[MCP] 未能持久化任务状态；未决操作不会自动重发。");
-        }
-        finally { _boundQueue = null; }
+        finally { _boundQueues = null; }
     }
 }
