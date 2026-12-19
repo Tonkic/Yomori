@@ -92,7 +92,7 @@ public sealed partial class MainViewModel
         else if (!RdpSettings.Enabled || Config.ShutdownAfterDone || Config.AutoExitAfterDone
             || RdpSettings.AutoReturnToControllerSession || RdpSettings.UuSessionFixEnabled
             || finish.Any(t => t.action != SessionFinishModes.Keep)
-            || scopedTasks.Any(t => t.Enabled && !t.IsScriptTask && !t.IsFinishTask))
+            || scopedTasks.Any(t => t.Enabled && (!t.IsScriptTask && !t.IsFinishTask || HasUnapprovedStartupInput(t))))
             blocker = "unsupported_side_effect";
         else if (invalidManagedBinding || (managedPins.Count > 0 && ReadManagedScriptSettingsBaseline() is null))
             blocker = "managed_script_binding_invalid";
@@ -192,6 +192,9 @@ public sealed partial class MainViewModel
         }
         return found == run.ManagedPins.Count;
     }
+
+    private static bool HasUnapprovedStartupInput(TaskConfig task)
+        => ConditionalQueueScope.HasUnapprovedStartupInput(task.StartupClick?.Enabled == true, task.KeywordFallbackEnabled);
 
     private bool SupportsApprovedTasks(AgentSessionGateway gateway, IEnumerable<TaskConfig> tasks)
     {
@@ -352,7 +355,8 @@ public sealed partial class MainViewModel
         if (BoundQueueFor(session) is not { } run) return false;
         if (run.ChannelId != session.ChannelId || !ReferenceEquals(run.Gateway, session.Gateway)
             || !run.Gateway.Server.IsCurrentGeneration(run.Generation)
-            || !SupportsApprovedTasks(run.Gateway, approvedTasks) || session.StopBeforeCommand) return false;
+            || !SupportsApprovedTasks(run.Gateway, approvedTasks) || session.StopBeforeCommand
+            || command.Tasks.Any(t => t.Enabled && HasUnapprovedStartupInput(t))) return false;
         if (!RecheckManagedQueuePins(run, command))
         {
             FailureLog.Write("mcp.conditional-queue.managed-pin-stale", correlation: command.Id,

@@ -19,3 +19,5 @@
 试验能力默认关闭。只在独立测试主控进程设置 YOMORI_CONDITIONAL_QUEUE=1 与 YOMORI_MCP_TOKEN，并在程序里开启本机 MCP 控制。客户端仅向回环 MCP 发送 Authorization: Bearer，不把令牌写进命令记录或文档。工具名 yomori_conditional_queue，使用 action=snapshot/start/receipt/cancel；start 必须带快照版本、主控身份、Finish 摘要、按序任务清单与新操作号。snapshot 第一次为缺少标识的任务保存 ID，不启用或执行任务。首版只运行 1 条本机通道，不会为其他通道裁剪或回退；快照 executable=false 时不发启动。
 
 终态只表示对应代理报告的本轮结束，不表示游戏领奖。取消已下发任务时仍需该命令终态；若主控重启时旧操作未决，先核对副会话和对应脚本/命令，不能删日志或按新操作号重跑。当前未实现代理端跨重启的终态恢复及 SaveMyLiver 生产适配器启用。
+
+- 上游界面的启动点击、旧版关键词点击及每日编排走独立入口。受管 MCP 队列不执行窗口启动点击；有未确认的受管回执时，界面不会占用日期或把任务追加到受管队列。

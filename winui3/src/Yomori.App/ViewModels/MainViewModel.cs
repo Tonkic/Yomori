@@ -2989,7 +2989,7 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     /// <summary>检查目标通道的代理之后，在 UI 线程开始执行。</summary>
-    private void StartCore(ExecutionPlan plan)
+    private void StartCore(ExecutionPlan plan, bool dailyOnlineOnly = false)
     {
         // 没启动的任务必须说明原因（通道停用 / 没配账户 / 超并发上限 / 引用了不存在的通道）。
         // 静默丢掉最糟 —— 用户会以为它们在跑。
@@ -3040,7 +3040,7 @@ public sealed partial class MainViewModel : ObservableObject
                 $"本轮启动 {plan.ToLaunch.Count} 条会话通道并行执行：" +
                 string.Join("、", plan.ToLaunch.Select(p => p.Channel.DisplayName)) + "。");
 
-            _ = RunChannelsAsync(plan.ToLaunch, prevalidated: _boundQueues is not null);
+            _ = RunChannelsAsync(plan.ToLaunch, prevalidated: _boundQueues is not null, dailyOnlineOnly: dailyOnlineOnly);
         }
 
         RaisePanelChanged();
@@ -3192,7 +3192,7 @@ public sealed partial class MainViewModel : ObservableObject
     /// 各通道并行启动 —— 互不等待（各自去等自己的会话与代理上线），
     /// 所以慢的通道不会拖住快的通道。
     /// </summary>
-    private async Task RunChannelsAsync(IReadOnlyList<ChannelPlan> plans, bool prevalidated = false)
+    private async Task RunChannelsAsync(IReadOnlyList<ChannelPlan> plans, bool prevalidated = false, bool dailyOnlineOnly = false)
     {
         var batch = _runBatch;
         var jobs = new List<Task>();
@@ -3234,7 +3234,7 @@ public sealed partial class MainViewModel : ObservableObject
                         }
 
                         if (RdpTargets.IsLocal(entry.Channel.Host)) localChannels++;
-                        jobs.Add(RunChannelAsync(session, entry.Tasks));
+                        jobs.Add(RunChannelAsync(session, entry.Tasks, dailyOnlineOnly));
                     }
                     catch (Exception error)
                     {
@@ -8411,7 +8411,24 @@ public sealed partial class MainViewModel : ObservableObject
         return false;
     }
 
-    private async Task RunChannelAsync(RdpChannelSession session, IReadOnlyList<TaskConfig> tasks)
+    private bool EnsureAgentSupportsStartupClick(IRdpChannelGateway gateway, string tag)
+    {
+        var server = gateway is AgentSessionGateway tcpGateway ? tcpGateway.Server : null;
+        var reported = server?.AgentVersion ?? gateway.TryReadStatus()?.AgentVersion;
+        if (server?.Implementation == "rust"
+            && !string.IsNullOrWhiteSpace(reported)
+            && AgentVersionInfo.IsAtLeast(reported, AgentSessionServer.MinimumStartupClickAgentVersion))
+            return true;
+
+        var minimum = AgentSessionServer.MinimumStartupClickAgentVersion;
+        var current = string.IsNullOrWhiteSpace(reported) ? "未知" : reported;
+        var message = $"启动后点击需要 Rust 会话代理 {minimum} 或更新版本（当前 {current}）。请重新部署代理并重新登录目标账户。";
+        AppendLog($"[通道：{tag}] {message} 本轮未下发。开关和配置仍保留。");
+        _ = DialogHelper.ShowMessageAsync("请更新会话代理", $"通道「{tag}」{message}");
+        return false;
+    }
+
+    private async Task RunChannelAsync(RdpChannelSession session, IReadOnlyList<TaskConfig> tasks, bool dailyOnlineOnly = false)
     {
         // Reserve the command ID before preflight so failures before sending can be matched
         // to the same UI and protocol records as a successful dispatch.
@@ -8419,7 +8436,7 @@ public sealed partial class MainViewModel : ObservableObject
         try
         {
             AppendLog($"[通道：{session.DisplayName}] 批次 {_runBatch.Id} 准备执行指令 {commandId}。");
-            await RunChannelCoreAsync(session, tasks, commandId);
+            await RunChannelCoreAsync(session, tasks, commandId, dailyOnlineOnly);
         }
         catch (Exception error)
         {
@@ -8431,7 +8448,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
-    private async Task RunChannelCoreAsync(RdpChannelSession session, IReadOnlyList<TaskConfig> tasks, string commandId)
+    private async Task RunChannelCoreAsync(RdpChannelSession session, IReadOnlyList<TaskConfig> tasks, string commandId, bool dailyOnlineOnly)
     {
         var group = _boundQueues;
         var bound = BoundQueueFor(session);
@@ -8500,6 +8517,12 @@ public sealed partial class MainViewModel : ObservableObject
         }
         if (!conditional && !_agentSessions.IsOnline(channel))
         {
+            if (dailyOnlineOnly)
+            {
+                await FinishStartupOnUiAsync(session, "跳过：会话代理已离线", commandId);
+                return;
+            }
+
             session.SetStatusText("正在连接通道…");
             MirrorSessionIfActive(session);
             AppendLog($"[通道：{tag}] 代理还没连上：先连接通道，最多等 {AgentOnlineTimeoutSeconds} 秒。");
@@ -8556,12 +8579,24 @@ public sealed partial class MainViewModel : ObservableObject
             return;
         }
 
+        if (orderedEnabled.Any(t => t.IsScriptTask && t.StartupClick?.Enabled == true)
+            && !EnsureAgentSupportsStartupClick(gateway, tag))
+        {
+            FailureLog.Write("dispatch.agent-startup-click-unsupported", correlation: commandId);
+            await FinishStartupOnUiAsync(session, "需要更新启动点击代理", commandId);
+            return;
+        }
+
         List<TaskConfig> commandTasks;
         try
         {
             commandTasks = tasks.Select(t => t.Clone()).ToList();
             // Preview observation is controller-only. Do not put the feature into the wire config.
-            foreach (var task in commandTasks) task.PreviewStallEnabled = false;
+            foreach (var task in commandTasks)
+            {
+                task.PreviewStallEnabled = false;
+                task.DailyPlanId = null;
+            }
         }
         catch (Exception ex)
         {
@@ -8727,6 +8762,15 @@ public sealed partial class MainViewModel : ObservableObject
             MirrorSessionIfActive(session);
             return;
         }
+
+        if (dailyOnlineOnly)
+        {
+            session.SetStatusText("指令已送达，等待任务进度…");
+            MirrorSessionIfActive(session);
+            AppendChannelLog(session, "编排指令已由在线代理接收；不为编排新建画面连接。");
+            return;
+        }
+
         session.SetStatusText("正在连接目标会话…");
         MirrorSessionIfActive(session);
 
